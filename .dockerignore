@@ -1,0 +1,10 @@
+**
+!requirements.txt
+!toporender/
+!toporender/*.py
+!toporender/web/
+!toporender/web/*.html
+!toporender/web/*.css
+!toporender/web/*.js
+!tests/
+!tests/*.py

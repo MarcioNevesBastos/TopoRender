@@ -1,0 +1,23 @@
+services:
+  studio:
+    build: .
+    ports:
+      - "127.0.0.1:8765:8765"
+    volumes:
+      - data:/home/studio/.toporender
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD", "python", "-c", "from urllib.request import urlopen; urlopen('http://127.0.0.1:8765/api/catalog', timeout=3).close()"]
+      start_period: 5m
+      interval: 10s
+      timeout: 5s
+      retries: 3
+
+  tests:
+    profiles: [test]
+    build:
+      context: .
+      target: test
+
+volumes:
+  data:

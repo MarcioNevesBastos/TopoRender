@@ -1,10 +1,70 @@
 # TopoRender 4.0
 
+Motor ortográfico de relevo sombreado de altíssima velocidade e qualidade **estilo Blender Cycles** (sem ruído Monte Carlo), escrito em **Python + Numba LLVM** com Studio Web local minimalista.
+
+## Início rápido com Docker
+
+### Windows — configurar o Docker pela primeira vez
+
+Se o Docker Desktop já estiver rodando com contêineres Linux, pule para
+[Iniciar o Studio](#iniciar-o-studio).
+
+1. Confira os [requisitos do Docker Desktop para Windows](https://docs.docker.com/desktop/setup/install/windows-install/),
+   incluindo a virtualização habilitada na BIOS/UEFI.
+2. Abra o **PowerShell como administrador**. Se ainda não tiver o
+   [WSL](https://learn.microsoft.com/pt-br/windows/wsl/install), execute
+   `wsl --install` e reinicie o computador. Depois, execute `wsl --update`.
+3. Baixe e instale o [Docker Desktop para Windows](https://docs.docker.com/desktop/setup/install/windows-install/).
+   Abra o aplicativo e aguarde a inicialização. Em **Settings > General**, se a
+   opção **Use the WSL 2 based engine** estiver disponível, deixe-a marcada e
+   aplique as alterações. Consulte o [guia do Docker com WSL 2](https://docs.docker.com/desktop/features/wsl/).
+4. Em uma nova janela do PowerShell, sem privilégios de administrador, verifique o ambiente:
+
+   ```powershell
+   docker info --format '{{.OSType}}'
+   docker compose version
+   ```
+
+   O primeiro comando deve retornar `linux` e o segundo, a versão do Compose.
+   Se aparecer `windows`, abra o menu do Docker Desktop na bandeja do sistema,
+   selecione **Switch to Linux containers** e repita a verificação.
+5. No Explorador de Arquivos, abra a pasta que contém `compose.yaml`, digite
+   `powershell` na barra de endereço e pressione **Enter**. Execute o comando abaixo nessa janela.
+
+### Iniciar o Studio
+
+Com o Docker em execução e o Docker Compose v2 ou superior, rode na raiz do projeto:
+
+```bash
+docker compose up -d --build --wait
+```
+
+Quando o comando terminar com sucesso, abra **[TopoRender Studio](http://127.0.0.1:8765)**.
+O acesso fica restrito ao computador local. Não é preciso instalar Python no host.
+
+Na primeira execução, o Docker baixa a imagem e as dependências. O Studio prepara
+os kernels do Numba antes de aceitar conexões. A opção `--wait` aguarda a resposta
+da API. Depois de atualizar o código, repita o mesmo comando.
+
+| Tarefa | Comando |
+| --- | --- |
+| Conferir o estado do Studio | `docker compose ps` |
+| Acompanhar a inicialização | `docker compose logs -f studio` |
+| Parar e manter os dados | `docker compose down` |
+| Iniciar novamente | `docker compose up -d --wait` |
+| Executar os testes em um contêiner isolado | `docker compose run --rm --build tests` |
+
+O volume `data` mantém uploads, imagens exportadas, tiles e cache do Numba em
+`/home/studio/.toporender`. Para copiar as exportações para o computador, execute
+`docker compose cp studio:/home/studio/.toporender/outputs ./exportacoes` após renderizar.
+**Evite `docker compose down -v`**, pois remove o volume e os arquivos salvos.
+
+Se a porta 8765 estiver ocupada, altere o mapeamento em `compose.yaml` para
+`127.0.0.1:8766:8765`, repita o comando de inicialização e abra
+[http://127.0.0.1:8766](http://127.0.0.1:8766). Se o serviço continuar em
+`starting`, consulte os logs para acompanhar o aquecimento.
 
 <img width="3441" height="4090" alt="toporender_golden_sunset_4096px_1796428693 (1)" src="https://github.com/user-attachments/assets/1781e78b-b430-4ab1-8e9a-1adafa9d933f" />
-
-
-Motor ortográfico de relevo sombreado de altíssima velocidade e qualidade **estilo Blender Cycles** (sem ruído Monte Carlo), escrito em **Python + Numba LLVM** com Studio Web local minimalista.
 
 ## Principais Recursos
 
@@ -22,7 +82,7 @@ Motor ortográfico de relevo sombreado de altíssima velocidade e qualidade **es
 - **Mapa / Imagem Overlay:** aplique mapas geológicos, vintage ou ortofotos sobre o relevo com iluminação e sombras físicas.
 - **Exportação Lossless até 8K (8192 px, 8/16-bit PNG)** com DPI embutido e viewport interativo com zoom até 1000%.
 
-## Instalação
+## Instalação local sem Docker (Python 3.10+)
 
 ```bash
 pip install -r requirements.txt
@@ -30,7 +90,7 @@ pip install -r requirements.txt
 pip install -e ".[dev]"
 ```
 
-## Uso Rápido
+## Uso local sem Docker
 
 ### 1. Abrir o Studio Web local
 ```bash
@@ -48,7 +108,7 @@ python -m toporender render cena.json -o relevo_4k.png
 python -m toporender bench --size 1024 --quality high
 ```
 
-### 4. Rodar testes
+### 4. Rodar testes com as dependências de desenvolvimento
 ```bash
 pytest -v
 ```
