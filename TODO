@@ -15,10 +15,10 @@ as evidências e os limites das medições.
 | Versão | Concluídas | Próximo marco |
 | --- | --- | --- |
 | 4.1 | 7/8 | Validar iniciar.bat no Windows |
-| 4.2 | 0/6 | Definir o formato dos projetos |
+| 4.2 | 6/6 | Preservar a referência espacial |
 | 4.3 | 0/6 | Preservar a referência espacial |
 | 5.0 | 0/4 | Validar o processamento em blocos |
-| Total | 7/24 | |
+| Total | 13/24 | |
 
 ## 4.1 — Desempenho e estabilidade
 
@@ -66,32 +66,32 @@ as evidências e os limites das medições.
 
 ## 4.2 — Interface e experiência do usuário
 
-- [ ] 4.2.1 Salvar e abrir projetos .toporender — Alta · G · Após 4.1.2, 4.1.8
-  - [ ] Definir formato versionado com DEM, sobreposições, iluminação, materiais, oceano, nuvens, enquadramento, exportação e miniatura.
-  - [ ] Validar versão, caminhos e tamanho dos recursos antes de carregar. Tratar arquivos ausentes.
+- [x] 4.2.1 Salvar e abrir projetos .toporender — Alta · G · Após 4.1.2, 4.1.8
+  - [x] Definir formato versionado com DEM, sobreposições, iluminação, materiais, oceano, nuvens, enquadramento, exportação e miniatura.
+  - [x] Validar versão, caminhos e tamanho dos recursos antes de carregar. Tratar arquivos ausentes.
   - Aceite — Reabrir o projeto em outro volume e comparar parâmetros e imagem. Rejeitar projeto corrompido sem substituir a cena atual.
 
-- [ ] 4.2.2 Recuperar sessões e listar projetos recentes — Alta · M · Após 4.2.1
-  - [ ] Implementar salvamento automático separado do arquivo original e oferecer recuperação ao reiniciar.
-  - [ ] Listar projetos recentes com miniatura e indicar arquivos indisponíveis.
+- [x] 4.2.2 Recuperar sessões e listar projetos recentes — Alta · M · Após 4.2.1
+  - [x] Implementar salvamento automático separado do arquivo original e oferecer recuperação ao reiniciar.
+  - [x] Listar projetos recentes com miniatura e indicar arquivos indisponíveis.
   - Aceite — Interromper uma sessão com alterações, reiniciar e recuperar a última cópia válida sem sobrescrever o original.
 
-- [ ] 4.2.3 Ampliar o histórico de edição — Média · M · Após 4.1.8
-  - [ ] Integrar o histórico do pincel aos demais controles e agrupar cada gesto em uma alteração.
-  - [ ] Adicionar Ctrl+Z e Ctrl+Y sem interferir na edição de texto.
+- [x] 4.2.3 Ampliar o histórico de edição — Média · M · Após 4.1.8
+  - [x] Integrar o histórico do pincel aos demais controles e agrupar cada gesto em uma alteração.
+  - [x] Adicionar Ctrl+Z e Ctrl+Y sem interferir na edição de texto.
   - Aceite — Desfazer e refazer uma sequência de ajustes e pinceladas. Conferir o estado e a imagem em cada etapa.
 
-- [ ] 4.2.4 Reorganizar o Studio — Média · G · Após 4.1.8, 4.1.4
-  - [ ] Centralizar o preview entre painéis recolhíveis e redimensionáveis de ferramentas e propriedades.
-  - [ ] Adicionar tela cheia e barra de estado com CPU, RAM, resolução, zoom, tempo e progresso.
+- [x] 4.2.4 Reorganizar o Studio — Média · G · Após 4.1.8, 4.1.4
+  - [x] Centralizar o preview entre painéis recolhíveis e redimensionáveis de ferramentas e propriedades.
+  - [x] Adicionar tela cheia e barra de estado com CPU, RAM, resolução, zoom, tempo e progresso.
   - Aceite — Testar telas pequenas e grandes, navegação por teclado, temas disponíveis e saída da tela cheia sem perder ajustes.
 
-- [ ] 4.2.5 Facilitar a busca e o reúso de ajustes — Média · P · Após 4.2.4
-  - [ ] Adicionar busca de configurações e favoritos de presets e paletas.
+- [x] 4.2.5 Facilitar a busca e o reúso de ajustes — Média · P · Após 4.2.4
+  - [x] Adicionar busca de configurações e favoritos de presets e paletas.
   - Aceite — Verificar busca sem resultados, remoção de favorito e persistência após recarregar.
 
-- [ ] 4.2.6 Comparar antes e depois — Média · M · Após 4.1.5, 4.2.4
-  - [ ] Fixar uma referência e adicionar divisor deslizante com zoom e deslocamento sincronizados.
+- [x] 4.2.6 Comparar antes e depois — Média · M · Após 4.1.5, 4.2.4
+  - [x] Fixar uma referência e adicionar divisor deslizante com zoom e deslocamento sincronizados.
   - Aceite — Alterar luz e paleta, mover o divisor e confirmar alinhamento e preservação da referência.
 
 ## 4.3 — Cartografia profissional
@@ -165,3 +165,14 @@ as evidências e os limites das medições.
 - Docker — 20 testes Python e 3 testes de interface aprovados. Cobertura das linhas executáveis Python alteradas de 476/493 (96,55%) pelo cruzamento do relatório do coverage.py com o diff. Cobertura de linhas dos seis módulos JavaScript de 95,66% pelo Node.
 - Qualidade — Radon, cognitive-complexity e análise de AST nas funções Python novas ou alteradas apontaram máximos de 10 para complexidade ciclomática, 11 para cognitiva, 3 níveis, 50 linhas e 5 parâmetros, excluindo self. Até 7 dependências diretas de aplicação e pacotes externos, sem ciclos internos. ESLint e SonarJS sem violações dos limites nos módulos web. O jscpd encontrou duplicações preexistentes fora dos trechos alterados com limiar de 70 tokens.
 - Limites — A comparação visual usa uma miniatura em escala de cinza. Ela não detecta todas as diferenças de cor ou detalhe. A validação interativa usou Chrome local no Linux. As chamadas aos tiles foram simuladas para evitar dependência da rede.
+
+## Registro de execução da etapa 4.2
+
+- 4.2.1 — Formato `.toporender` versão 1 com manifesto, configurações da cena, recursos importados, enquadramento, opções de exportação e miniatura. Testados retorno de projeto, versão desconhecida, manifesto ausente, ZIP corrompido, caminhos inseguros, arquivo inesperado, compressão excessiva e limpeza após importação parcial. Abrir importa uma cópia e preserva o arquivo original.
+- 4.2.2 — A recuperação automática fica no armazenamento local do navegador; projetos recentes são mantidos no volume do Studio, limitados a 30, com miniatura e estado de disponibilidade. No Chrome, salvei um ajuste, recarreguei a página e recuperei o valor de exposição `0.5` sem sobrescrever o projeto salvo.
+- 4.2.3 — Histórico de até 100 estados com `Ctrl+Z`/`Ctrl+Y`, exclusão de campos de texto e agrupamento de pinceladas. Testados desfazer, refazer, atalho e recuperação no Node e no Chrome.
+- 4.2.4 — Ferramentas e inspetor recolhíveis e redimensionáveis, tela cheia e indicadores de resolução, zoom, CPU, RAM e tempo. Chrome Linux validado em 1366×558, 800×900 e 390×844; sem overflow horizontal. Setas do teclado alteraram a largura da divisória de 332 para 348 px. Entrada e saída de tela cheia foram confirmadas.
+- 4.2.5 — Busca de ajustes, favoritos de presets e paletas e persistência local. Testadas busca com e sem resultados, inclusão/remoção de favorito e seleção do favorito.
+- 4.2.6 — Comparação com imagem de referência independente, divisor móvel e zoom/deslocamento sincronizados. Testados no Chrome: fixação, divisor em 33%, sincronização e remoção da referência.
+- Verificação — `docker compose run --rm --build tests`: 31 testes aprovados; cobertura total Python de 94%, incluindo `projects.py` com 91% e `server.py` com 93%. `docker compose run --rm web-tests`: 5 testes aprovados e cobertura de linhas JavaScript de 95,79%. Radon: complexidade ciclomática máxima 8 em `projects.py` e 7 em `server.py`. `git diff --check` sem erros.
+- Evidência visual — Capturas em `/tmp/toporender-stage42-final.png` (desktop), `/tmp/toporender-stage42-small.png` (800 px) e `/tmp/toporender-stage42-mobile.png` (390 px). O Studio não oferece seletor de tema; portanto, a verificação de múltiplos temas não se aplica. A validação visual foi feita em Chrome/Linux, sem execução em Windows.

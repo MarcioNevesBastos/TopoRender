@@ -3,6 +3,11 @@ import { initViewport } from "./viewport.js";
 import { schedulePreview } from "./preview.js";
 import { bindControls, initCompass, uploadDemFile, setActiveSourceBtn, applyPreset, syncInputsFromState } from "./controls.js";
 import { initStorage } from "./api.js";
+import { initProjects } from "./projects.js";
+import { initHistory } from "./history.js";
+import { initSettings, toggleFavorite, updateStars } from "./settings.js";
+import { initComparison } from "./compare.js";
+import { syncSceneUI } from "./scene.js";
 
 async function init() {
   initStorage();
@@ -17,6 +22,10 @@ async function init() {
   fillOptions(cat);
   fillPlaces(cat);
   syncInputsFromState();
+  const saveRecovery = initProjects();
+  initHistory(syncSceneUI, schedulePreview, saveRecovery);
+  initSettings(cat);
+  initComparison();
   schedulePreview(10);
 }
 
@@ -42,6 +51,8 @@ function fillOptions(cat) {
   // Presets
   const pg = $("preset-grid");
   cat.presets.forEach((p) => {
+    const option = document.createElement("div");
+    option.className = "preset-option";
     const card = document.createElement("button");
     card.type = "button";
     card.className = `preset-card${p.id === state.preset ? " is-active" : ""}`;
@@ -49,8 +60,18 @@ function fillOptions(cat) {
     const sw = p.swatches.map((c) => `<span style="background:${c}"></span>`).join("");
     card.innerHTML = `<div class="preset-swatches">${sw}</div><strong>${p.name}</strong><small>${p.desc}</small>`;
     card.onclick = () => applyPreset(p.id);
-    pg.appendChild(card);
+    const favorite = document.createElement("button");
+    favorite.type = "button";
+    favorite.className = "preset-favorite";
+    favorite.dataset.favoriteKind = "presets";
+    favorite.dataset.favoriteId = p.id;
+    favorite.title = "Adicionar ou remover favorito";
+    favorite.setAttribute("aria-label", "Favorito " + p.name);
+    favorite.onclick = (event) => { event.stopPropagation(); toggleFavorite("presets", p.id); };
+    option.append(card, favorite);
+    pg.appendChild(option);
   });
+  updateStars();
 
 }
 

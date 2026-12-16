@@ -19,6 +19,15 @@
       </div>
     </div>
 
+    <div class="project-actions" aria-label="Projeto">
+      <input id="project-name" aria-label="Nome do projeto" value="Projeto sem título" maxlength="80">
+      <input id="project-file" type="file" accept=".toporender" hidden>
+      <button type="button" class="btn btn-ghost" id="project-open">Abrir</button>
+      <button type="button" class="btn btn-secondary" id="project-save">Salvar</button>
+      <button type="button" class="btn btn-ghost" id="undo" title="Desfazer (Ctrl+Z)" disabled>Desfazer</button>
+      <button type="button" class="btn btn-ghost" id="redo" title="Refazer (Ctrl+Y)" disabled>Refazer</button>
+    </div>
+
     <div class="perf-pill" id="perf-pill" title="Tempo da última renderização">
       <span class="dot" id="perf-dot"></span>
       <span id="perf-text">Pronto</span>
@@ -51,11 +60,21 @@
       <button type="button" class="btn btn-primary" id="download-btn">
         Baixar PNG Alta Res.
       </button>
+      <button type="button" class="btn btn-ghost" id="fullscreen" title="Alternar tela cheia">Tela cheia</button>
     </div>
   </header>
 
-  <div class="layout">
+  <section class="recovery-banner" id="recovery" hidden aria-live="polite">
+    <span id="recovery-note">Há uma sessão recuperável salva automaticamente.</span>
+    <button class="btn btn-secondary" id="recover">Recuperar</button>
+    <button class="btn btn-ghost" id="dismiss-recovery">Descartar</button>
+  </section>
+
+  <div class="layout" id="layout">
     <aside class="sidebar">
+      <div class="sidebar-heading"><strong>Ferramentas</strong>
+        <button type="button" class="btn btn-ghost" id="panel-toggle" title="Recolher painel">Recolher</button>
+      </div>
       <nav class="tabs" role="tablist">
         <button type="button" class="tab is-active" data-tab="terrain" role="tab">Terreno</button>
         <button type="button" class="tab" data-tab="style" role="tab">Estilo</button>
@@ -462,6 +481,9 @@
       </div>
     </aside>
 
+    <div id="panel-resize" role="separator" tabindex="0" aria-orientation="vertical"
+      aria-label="Redimensionar painel de ferramentas" aria-valuemin="240" aria-valuemax="520" aria-valuenow="332"></div>
+
     <main class="stage" id="stage">
       <div class="drop-hint" id="drop-hint" hidden>
         <div>
@@ -472,6 +494,15 @@
 
       <div class="viewport" id="viewport">
         <img id="stage-img" class="stage-img" alt="Render de relevo ortográfico" draggable="false">
+        <img id="compare-before" class="stage-img compare-before" alt="Referência anterior" draggable="false" hidden>
+        <div id="compare-labels" hidden><span>Antes</span><span>Depois</span></div>
+      </div>
+
+      <div class="compare-controls">
+        <button type="button" class="btn btn-ghost" id="compare-pin">Fixar antes</button>
+        <label id="compare-slider-wrap" hidden>Divisor antes e depois
+          <input id="compare-slider" type="range" min="0" max="100" value="50">
+        </label>
       </div>
 
       <div id="job" hidden>
@@ -479,11 +510,6 @@
         <progress id="job-progress" max="100" aria-label="Progresso"></progress>
         <button class="btn btn-ghost" id="cancel">Cancelar</button>
       </div>
-      <details id="storage">
-        <summary>Armazenamento</summary>
-        <div id="usage" role="status"></div>
-        <button class="btn btn-ghost" id="clear-tiles">Limpar cache de tiles</button>
-      </details>
       <div class="zoom-bar">
         <button type="button" id="zoom-out" title="Reduzir zoom">−</button>
         <span id="zoom-readout">100%</span>
@@ -494,7 +520,46 @@
 
       <div class="toast" id="toast" hidden></div>
     </main>
+
+    <div id="inspector-resize" role="separator" tabindex="0" aria-orientation="vertical"
+      aria-label="Redimensionar inspetor" aria-valuemin="220" aria-valuemax="420" aria-valuenow="280"></div>
+    <aside class="inspector">
+      <div class="inspector-heading"><strong>Inspetor</strong>
+        <button type="button" class="btn btn-ghost" id="inspector-toggle" title="Recolher inspetor">Recolher</button>
+      </div>
+      <label class="field search-field"><span>Pesquisar ajustes</span>
+        <input type="search" id="settings-search" placeholder="Ex.: sombra, paleta…">
+      </label>
+      <p id="search-empty" class="hint" hidden>Nenhum ajuste encontrado.</p>
+      <section class="inspector-section">
+        <div class="section-title"><strong>Favoritos</strong><button class="btn btn-ghost" id="favorite-palette" type="button">☆ Paleta atual</button></div>
+        <div id="favorites-list"></div>
+      </section>
+      <section class="inspector-section">
+        <details class="recent-menu">
+          <summary id="recent-toggle">Projetos recentes</summary>
+          <div id="recent-projects"></div>
+          <p class="hint" id="recent-empty" hidden>Projetos salvos neste Studio aparecem aqui.</p>
+        </details>
+      </section>
+      <section class="inspector-section">
+        <details id="storage">
+          <summary>Armazenamento</summary>
+          <div id="usage" role="status"></div>
+          <button class="btn btn-ghost" id="clear-tiles">Limpar cache de tiles</button>
+        </details>
+      </section>
+    </aside>
   </div>
+
+  <footer class="status-bar">
+    <span id="status-resolution">—</span>
+    <span id="status-zoom">Zoom 100%</span>
+    <span id="status-cpu">CPU —</span>
+    <span id="status-ram">RAM —</span>
+    <span id="status-time">Tempo —</span>
+    <button type="button" id="compare-status" class="btn btn-ghost">Comparar</button>
+  </footer>
 
   <script type="module" src="/app.js"></script>
 </body>

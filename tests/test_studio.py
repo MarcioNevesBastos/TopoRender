@@ -177,8 +177,55 @@ def test_http_rejections(api):
 
 
 def test_static_modules(api):
-    for asset in ("state", "controls", "api", "preview", "viewport", "app"):
+    for asset in ("state", "controls", "api", "preview", "viewport", "app", "history", "projects", "settings", "scene", "compare"):
         assert requests.get(api[:-4]+asset+".js").ok
+
+
+def test_projects_api(api, tmp_path):
+    scene = {"render": {"long_side": 192, "quality": "fast"}, "floor": {"mode": "ocean"}}
+    saved = requests.post(api+"projects/save", json={"name":"Serra", "spec":scene,
+                          "ui":{"exportRes":4096}, "thumbnail":""})
+    assert saved.status_code == 200
+    project = saved.json()
+    archive = requests.get(api[:-4]+project["url"].lstrip("/")).content
+    opened = requests.post(api+"projects/open", data=archive,
+                           headers={"X-Filename":"serra.toporender"})
+    assert opened.status_code == 200
+    assert opened.json()["name"] == "Serra"
+    assert opened.json()["spec"]["floor"]["mode"] == "ocean"
+    assert opened.json()["ui"]["exportRes"] == 4096
+    assert opened.json()["id"] != project["id"]
+    assert requests.get(api+"projects").json()[0]["name"] == "Serra"
+    assert requests.get(api+"projects").json()[0]["available"] is True
+    invalid = requests.post(api+"projects/open", data=b"invalid", headers={"X-Filename":"invalid.toporender"})
+    assert invalid.status_code == 400
+    assert requests.post(api+"projects/save", json={"thumbnail":"x"*1024*1024,
+                          "spec":scene}).status_code == 400
+    missing = {"dem":{"source":"file","path":str(tmp_path/"removed.png")}}
+    assert requests.post(api+"projects/validate", json={"spec":missing}).status_code == 400
+    assert requests.post(api+"projects/validate", json={"spec":scene}).json() == {"ok":True}
+    assert requests.get(api+"status").json()["ram_mib"] > 0
+    assert requests.get(api+"projects/"+"0"*24).status_code == 404
+
+
+def test_status_and_static_asset_fallbacks(api, tmp_path, monkeypatch):
+    monkeypatch.setattr(server, "WEB_DIR", tmp_path)
+    assert requests.get(api[:-4]+"app.js").status_code == 404
+    monkeypatch.setattr(server, "MAX_JSON_BYTES", 8)
+    assert requests.post(api+"projects/validate", data=b'{"spec":{}}').status_code == 400
+    monkeypatch.setattr(server.Path, "read_text", lambda *_args, **_kwargs: (_ for _ in ()).throw(OSError()))
+    status = server._runtime_status()
+    assert status["ram_mib"] is None
+    assert status["cpu_percent"] is None
+
+
+def test_project_api_hides_unexpected_failures(api, monkeypatch):
+    def fail_create(*_args, **_kwargs):
+        raise RuntimeError("private detail")
+    monkeypatch.setattr(server.projects, "create", fail_create)
+    response = requests.post(api+"projects/save", json={"spec":SCENE})
+    assert response.status_code == 500
+    assert response.json() == {"error":"Falha ao processar solicitação"}
 
 
 def test_cancel_export(api, tmp_path, monkeypatch):

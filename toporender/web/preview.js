@@ -1,5 +1,6 @@
 import { $, state, showToast, buildSpec } from "./state.js";
 import { applyTransform, fitViewport } from "./viewport.js";
+import { record } from "./history.js";
 
 const client = crypto.randomUUID();
 let generation = 0;
@@ -8,6 +9,11 @@ let pendingSize;
 let lastUrl;
 let active;
 let exporting;
+let pendingFrame;
+
+export function setPendingFrame(frame) {
+  pendingFrame = frame;
+}
 
 function updateActivity() {
   const current = exporting || active;
@@ -54,6 +60,7 @@ function invalidate() {
 }
 
 export function schedulePreview(delay = 35) {
+  record();
   invalidate();
   const version = generation;
   const sizes = new Map([[384, delay]]);
@@ -80,8 +87,14 @@ async function display(response, job) {
     const previousWidth = state.imgW;
     state.imgW = image.naturalWidth;
     state.imgH = image.naturalHeight;
+    $("compare-before").style.width = state.imgW + "px";
+    $("compare-before").style.height = state.imgH + "px";
     $("stage-img").src = url;
-    if (!state.fittedOnce) fitViewport();
+    if (pendingFrame) {
+      ({zoom: state.zoom, panX: state.panX, panY: state.panY} = pendingFrame);
+      pendingFrame = null;
+      applyTransform();
+    } else if (!state.fittedOnce) fitViewport();
     else {
       state.zoom *= previousWidth / state.imgW;
       applyTransform();
@@ -93,6 +106,9 @@ async function display(response, job) {
     const cache = response.headers.get("X-Render-Hits") ? " · cache" : "";
     const ex = response.headers.get("X-Render-Exag");
     $("perf-text").textContent = ms + " ms · " + state.imgW + "×" + state.imgH + " · " + ex + "×" + cache;
+    $("status-resolution").textContent = state.imgW + " × " + state.imgH;
+    $("status-zoom").textContent = "Zoom " + Math.round(state.zoom * 100) + "%";
+    $("status-time").textContent = "Tempo " + ms + " ms";
   } finally {
     if (url !== lastUrl) URL.revokeObjectURL(url);
   }

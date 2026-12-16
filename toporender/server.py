@@ -15,7 +15,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any, Dict
 
-from . import VERSION, storage
+from . import VERSION, projects, storage
 from .jobs import Job, Queue, Cancelled
 from .memory import check_budget
 
@@ -98,7 +98,7 @@ class _StudioHandler(BaseHTTPRequestHandler):
             "/styles.css": ("styles.css", "text/css; charset=utf-8"),
             "/app.js": ("app.js", "text/javascript; charset=utf-8"),
         }
-        for module in ("state", "api", "viewport", "controls", "preview"):
+        for module in ("state", "api", "viewport", "controls", "preview", "history", "projects", "settings", "scene", "compare"):
             static_map[f"/{module}.js"] = (f"{module}.js", "text/javascript; charset=utf-8")
         if path in static_map:
             fname, ctype = static_map[path]
@@ -109,19 +109,32 @@ class _StudioHandler(BaseHTTPRequestHandler):
             self._send_bytes(asset.read_bytes(), ctype)
             return
 
-        if path == "/api/storage":
-            return self._send_json(storage.usage())
-        if path.startswith("/api/jobs/"):
-            job = self.queue.jobs.get(path.split("/")[-1])
-            return self._send_json(job.status if job else {})
-        if path == "/api/catalog":
-            self._send_json(catalog_payload())
+        if self._api_get(path):
             return
 
-        if path.startswith("/api/files/"):
-            return self._file(path)
-
         self._send_json({"error": "Rota não encontrada"}, 404)
+
+    def _api_get(self, path):
+        routes = {
+            "/api/storage": lambda: self._send_json(storage.usage()),
+            "/api/projects": lambda: self._send_json(projects.list_recent()),
+            "/api/status": lambda: self._send_json(_runtime_status()),
+            "/api/catalog": lambda: self._send_json(catalog_payload()),
+        }
+        if path in routes:
+            routes[path]()
+            return True
+        if path.startswith("/api/projects/"):
+            self._project_file(path.rsplit("/", 1)[-1])
+            return True
+        if path.startswith("/api/jobs/"):
+            job = self.queue.jobs.get(path.split("/")[-1])
+            self._send_json(job.status if job else {})
+            return True
+        if path.startswith("/api/files/"):
+            self._file(path)
+            return True
+        return False
 
     def _file(self, path):
         fname = os.path.basename(urllib.parse.unquote(path[len("/api/files/"):]))
@@ -137,6 +150,14 @@ class _StudioHandler(BaseHTTPRequestHandler):
             {"Content-Disposition": f'attachment; filename="{fname}"'},
         )
         return
+
+    def _project_file(self, project_id):
+        try:
+            project = projects.get_project(project_id)
+        except (ValueError, FileNotFoundError) as exc:
+            return self._send_json({"error": str(exc)}, 404)
+        self._send_bytes(project.read_bytes(), "application/zip",
+                         {"Content-Disposition": f'attachment; filename="{project.stem}.toporender"'})
 
     def do_POST(self) -> None:
         if not self._host_allowed():
@@ -162,6 +183,8 @@ class _StudioHandler(BaseHTTPRequestHandler):
             raw = urllib.parse.unquote(self.headers.get("X-Filename", "file.tif"))
             length = int(self.headers.get("Content-Length", "0"))
             return self._send_json(storage.upload(self.rfile, _sanitize_name(raw), length))
+        if self._dispatch_project(path):
+            return
         if path.startswith("/api/cancel/"):
             self.queue.cancel(path.split("/")[-1])
             return self._send_json({"ok": True})
@@ -174,6 +197,33 @@ class _StudioHandler(BaseHTTPRequestHandler):
         if path not in ("/api/preview", "/api/render"):
             return self._send_json({"error": "Rota não encontrada"}, 404)
         self._render(path == "/api/preview")
+
+    def _dispatch_project(self, path):
+        if path == "/api/projects/save":
+            body = self._read_json()
+            encoded = body.pop("thumbnail", "")
+            if not isinstance(encoded, str) or len(encoded) > 1024 * 1024:
+                raise ValueError("Miniatura excede 512 KiB")
+            thumbnail = bytes.fromhex(encoded)
+            result = projects.create(body.get("name", "Projeto TopoRender"), body.get("spec", {}),
+                                     thumbnail, body.get("ui"))
+            self._send_json(result)
+            return True
+        if path == "/api/projects/validate":
+            body = self._read_json()
+            storage.validate_paths(parse_spec(body.get("spec", {})))
+            self._send_json({"ok": True})
+            return True
+        if path == "/api/projects/open":
+            filename = _sanitize_name(urllib.parse.unquote(self.headers.get("X-Filename", "projeto.toporender")))
+            length = int(self.headers.get("Content-Length", "0"))
+            opened = projects.load(self.rfile, length, filename)
+            recent = projects.create(opened["name"], opened["spec"], bytes.fromhex(opened["thumbnail"]),
+                                     opened["ui"])
+            opened.update(id=recent["id"], saved_at=recent["saved_at"])
+            self._send_json(opened)
+            return True
+        return False
 
     def _render(self, preview):
         body = self._read_json()
@@ -239,3 +289,22 @@ def run_studio(host: str = "127.0.0.1", port: int = 8765, open_browser: bool = T
         print("\nEncerrando TopoRender Studio.")
     finally:
         srv.server_close()
+
+
+def _runtime_status():
+    try:
+        pages = int(Path("/proc/self/statm").read_text().split()[1])
+        ram_mib = round(pages * os.sysconf("SC_PAGE_SIZE") / (1024 * 1024), 1)
+    except (OSError, ValueError, IndexError):
+        ram_mib = None
+    cpu = None
+    try:
+        values = dict(line.split() for line in Path("/sys/fs/cgroup/cpu.stat").read_text().splitlines())
+        now = int(values["usage_usec"])
+        stamp = time.monotonic()
+        previous = getattr(_runtime_status, "sample", (now, stamp))
+        cpu = round(max(0, now - previous[0]) / max(1, (stamp - previous[1]) * 10000), 1)
+        _runtime_status.sample = (now, stamp)
+    except (OSError, ValueError, KeyError):
+        pass
+    return {"ram_mib": ram_mib, "cpu_percent": cpu, "cpus": os.cpu_count() or 1}

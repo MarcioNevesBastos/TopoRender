@@ -101,6 +101,32 @@ memória disponível. Para 8K, use o perfil avançado em uma máquina com RAM su
   sobreposição na API, use o caminho devolvido por `/api/upload`. A CLI local
   continua aceitando caminhos do computador.
 
+### Projetos, recuperação e edição
+
+- **Salvar** cria um arquivo portátil `.toporender` e baixa uma cópia para o
+  computador. O arquivo inclui os parâmetros da cena, DEM, sobreposição, opções
+  de exportação, enquadramento do preview e miniatura. Os recursos importados
+  precisam estar disponíveis no Studio; cada upload aceita até 512 MiB. O
+  projeto completo pode ter até 1 GiB.
+- **Abrir** importa um arquivo `.toporender` sem substituir o arquivo original.
+  O Studio também guarda uma cópia no volume Docker e exibe projetos recentes,
+  com miniaturas, no painel **Inspetor > Projetos recentes**. Essa lista fica
+  disponível após reiniciar o contêiner.
+- As alterações são salvas no armazenamento local do navegador. Ao reabrir o
+  Studio, use **Recuperar** para restaurar a sessão ou **Descartar** para
+  removê-la. A recuperação verifica se os arquivos usados pela sessão continuam
+  disponíveis.
+- Use **Desfazer** e **Refazer**, ou `Ctrl+Z` e `Ctrl+Y`, para percorrer até
+  100 estados da cena. Os atalhos não interceptam a digitação em campos de texto.
+- Os painéis **Ferramentas** e **Inspetor** podem ser recolhidos. Arraste as
+  divisórias para ajustar suas larguras ou foque uma delas e use as setas do
+  teclado. **Tela cheia** amplia o editor. A barra inferior mostra CPU, RAM,
+  dimensões do preview, zoom, tempo e progresso.
+- Pesquise os ajustes no Inspetor e marque presets ou paletas com a estrela.
+  Em **Fixar antes**, capture a imagem atual e mova o divisor para comparar a
+  próxima versão; a imagem de referência permanece independente dos novos
+  previews e acompanha o zoom e o deslocamento.
+
 ### Medir desempenho
 
 ```bash
@@ -180,8 +206,11 @@ toporender/
   pipeline.py   # Orquestrador com cache LRU compartilhado entre estágios
   server.py     # Servidor HTTP local (stdlib, zero dependências extras)
   cli.py        # CLI: studio, render, bench
-  web/          # Interface, estado, controles, API, preview e viewport
+  web/          # Interface, projetos, histórico, busca, comparação e viewport
+  projects.py   # Arquivos .toporender, validação e projetos recentes
 tests/
+  test_projects.py
+  test_studio.py
   test_toporender.py
 ```
 

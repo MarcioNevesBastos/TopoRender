@@ -18,7 +18,7 @@ COPY toporender/ toporender/
 COPY tests/ tests/
 USER studio
 ENV COVERAGE_FILE=/tmp/.coverage
-CMD ["sh", "-ec", "python -c 'from toporender.pipeline import RenderEngine; RenderEngine.warmup()' && coverage run --source=toporender -m pytest -v -p no:cacheprovider && coverage report --include='*/cli.py,*/benchmark.py,*/jobs.py,*/memory.py,*/storage.py,*/pipeline.py,*/server.py,*/catalog.py,*/config.py' --fail-under=90"]
+CMD ["sh", "-ec", "python -c 'from toporender.pipeline import RenderEngine; RenderEngine.warmup()' && coverage run --source=toporender -m pytest -v -p no:cacheprovider && coverage report --include='*/cli.py,*/benchmark.py,*/jobs.py,*/memory.py,*/storage.py,*/pipeline.py,*/server.py,*/projects.py,*/catalog.py,*/config.py' --fail-under=90"]
 
 FROM base AS studio
 COPY toporender/ toporender/

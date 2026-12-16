@@ -1,11 +1,16 @@
 import { $, state } from "./state.js";
+import { beginGroup, endGroup } from "./history.js";
+import { updateReferenceTransform } from "./compare.js";
 /* ---------------- Viewport Zoom & Pan + Cloud Brush ---------------- */
 
 function applyTransform() {
   const img = $("stage-img");
-  img.style.transform = `translate(${state.panX}px, ${state.panY}px) scale(${state.zoom})`;
+  const transform = "translate(" + state.panX + "px, " + state.panY + "px) scale(" + state.zoom + ")";
+  img.style.transform = transform;
+  updateReferenceTransform(transform);
   img.style.imageRendering = state.zoom >= 3.5 ? "pixelated" : "auto";
   $("zoom-readout").textContent = `${Math.round(state.zoom * 100)}%`;
+  $("status-zoom").textContent = `Zoom ${Math.round(state.zoom * 100)}%`;
 }
 
 function fitViewport() {
@@ -87,6 +92,7 @@ function bindPointer(vp, schedulePreview) {
     vp.setPointerCapture(e.pointerId);
     if (state.brushMode !== "off") {
       painting = true;
+      beginGroup();
       strokeBatch = [];
       addPaintPoint(e.clientX, e.clientY);
       return;
@@ -113,6 +119,7 @@ function bindPointer(vp, schedulePreview) {
       strokeBatch = [];
     }
     painting = false;
+    endGroup();
     dragging = false;
     vp.classList.remove("is-panning");
   }
