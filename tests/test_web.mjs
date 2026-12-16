@@ -2,13 +2,13 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { setImmediate as flush } from "node:timers/promises";
-import { $, state } from "../web/state.js";
-import { schedulePreview, runHighResDownload } from "../web/preview.js";
+import { $, state, buildSpec } from "../web/state.js";
+import { schedulePreview, runHighResDownload, updatePaletteRangeFromError } from "../web/preview.js";
 
 function element() {
   const classes = new Set();
   return {
-    clientWidth: 800, clientHeight: 600, naturalWidth:384, naturalHeight:300,
+    clientWidth: 800, clientHeight: 600, width:640, height:280, naturalWidth:384, naturalHeight:300,
     style: {setProperty(k,v){this[k]=v;}}, dataset: {}, lastChild: {}, children: [],
     classList: {add(name) {classes.add(name);}, remove(name) {classes.delete(name);},
       toggle(name, force) {if (force ?? !classes.has(name)) classes.add(name); else classes.delete(name);},
@@ -19,8 +19,10 @@ function element() {
     remove() {},
     replaceChildren(...nodes) { this.children = nodes; },
     setAttribute(name,value) { this[name]=value; },
+    dispatchEvent(event) { this["on"+event.type]?.(event); },
     getBoundingClientRect() { return {left:0, top:0, width:100, height:100}; },
-    getContext() { return {drawImage(){}}; },
+    getContext() { return {drawImage(){drawImageCalls++;},clearRect(){},fillRect(){},strokeRect(){},beginPath(){},
+      moveTo(){},lineTo(){},stroke(){},save(){},restore(){},setLineDash(){},}; },
     toBlob(callback) { callback(new Blob([new Uint8Array([1,2,3])])); },
     setPointerCapture() {}, click() { this.onclick?.(); },
   };
@@ -28,6 +30,10 @@ function element() {
 
 const html = readFileSync("web/index.html", "utf8");
 const ids = new Map([...html.matchAll(/ id="([^"]+)"/g)].map(m => [m[1], element()]));
+for (const match of html.matchAll(/<[^>]*\sid="([^"]+)"[^>]*>/g)) {
+  const value = match[0].match(/\svalue="([^"]*)"/);
+  if (value) ids.get(match[1]).value = value[1];
+}
 const layout = ids.get("layout");
 ids.get("panel-resize").parentElement = layout;
 ids.get("inspector-resize").parentElement = layout;
@@ -38,7 +44,10 @@ groups[0].textContent = "Sombra intensidade";
 groups[1].textContent = "Paleta terreno";
 for (const group of groups) group.className = "group";
 globalThis.document = {
-  getElementById: id => { if (!ids.has(id)) ids.set(id, element()); return ids.get(id); },
+  getElementById: id => {
+    if (!ids.has(id)) ids.set(id, created.find(node => node.id === id) || element());
+    return ids.get(id);
+  },
   querySelectorAll: selector => selector === ".sidebar-body .group" ? groups
     : selector === ".tab-pane" ? tabPanes : created.filter(node => selector === "[data-favorite-id]"
       ? node.dataset.favoriteId : node.className?.split(" ").includes(selector.slice(1))),
@@ -48,6 +57,7 @@ globalThis.document = {
     const previous = this["on"+name];
     this["on"+name] = event => { previous?.(event); callback(event); };
   },
+  dispatchEvent(event) { this["on"+event.type]?.(event); },
   documentElement: {requestFullscreen: async()=>{},}, fullscreenElement: null,
   exitFullscreen: async()=>{},
 };
@@ -57,15 +67,26 @@ globalThis.localStorage = {getItem:k=>local.get(k)||null, setItem:(k,v)=>local.s
 globalThis.Image = class {
   naturalWidth = 384;
   naturalHeight = 300;
+  complete = false;
+  constructor() { tileImages.push(this); }
+  set src(value) { this.url = value; }
+  get src() { return this.url; }
   async decode() {}
 };
 
 const catalog = {
   presets: [{id: "clay_cycles", swatches: [], style: {}, floor: {}}],
-  places: [{name: "Demo"}], palettes: [{id: "clay_cycles"}],
+  places: [{name: "Demo"}], palettes: [{id: "clay_cycles"}, {id: "custom", name: "Personalizada", stops: []}],
   aspect_ratios: [{id:"free"}], cloud_types: [{id:"none"}],
 };
 const requests = [];
+const exports = [];
+const estimates = [];
+const tileImages = [];
+let estimateBytes = null;
+let estimateDownloadable = true;
+let estimateFails = false;
+let drawImageCalls = 0;
 let recentRows = [];
 let failProjectSave = false;
 let failProjectOpen = false;
@@ -74,14 +95,27 @@ let failRecentDownload = false;
 let failValidate = false;
 let failStatus = false;
 let failStatusError = false;
-function reply(data, status = 200) {
-  return new Response(JSON.stringify(data), {status, headers: {"X-Render-Ms":"42"}});
+let failVectorUpload = false;
+function reply(data, status = 200, headers = {}) {
+  return new Response(JSON.stringify(data), {status, headers: {"X-Render-Ms":"42", ...headers}});
 }
 
 globalThis.fetch = async (url, options) => {
+  if (url.endsWith("/tiles/estimate")) {
+    estimates.push(JSON.parse(options.body));
+    if (estimateFails) return reply({error:"offline"},503);
+    return reply({zoom:8,tile_count:4,estimated_bytes:estimateBytes,downloadable:estimateDownloadable});
+  }
   if (url.endsWith("preview")) {
     const size = JSON.parse(options.body).render.long_side;
     return new Promise(resolve => requests.push({size, resolve, signal: options.signal}));
+  }
+  if (url.endsWith("/render")) {
+    const format = JSON.parse(options.body).output_format;
+    exports.push({body: options.body});
+    return reply({url:`/api/files/render.${format === "geotiff" ? "tif" : "png"}`,
+      filename:`render.${format === "geotiff" ? "tif" : "png"}`,format,
+      width:192,height:160,total_ms:32});
   }
   if (url.endsWith("catalog")) return reply(catalog);
   if (url.endsWith("projects") ) return failProjectList ? reply([],503) : reply(recentRows);
@@ -89,7 +123,8 @@ globalThis.fetch = async (url, options) => {
   if (url.endsWith("projects/save")) return failProjectSave ? reply({error:"Falha de gravação"},400)
     : reply({id:"a1",name:"Mapa de teste",filename:"cena.toporender",url:"/api/projects/a1"});
   if (url.endsWith("projects/open")) return failProjectOpen ? reply({error:"Projeto corrompido"},400)
-    : reply({id:"a2",name:"Imported",spec:{render:{long_side:768,quality:"fast"}},
+    : reply({id:"a2",name:"Imported",spec:{render:{long_side:768,quality:"fast"},
+      cartography:{contours_enabled:true,contour_interval_m:25}},
       ui:{previewRes:768,zoom:2.5,panX:12,panY:14}});
   if (url.endsWith("status")) {
     if (failStatusError) throw new Error("offline");
@@ -98,6 +133,9 @@ globalThis.fetch = async (url, options) => {
   if (url.startsWith("/api/projects/")) return failRecentDownload
     ? reply({error:"Projeto recente indisponível"},404)
     : new Response(new Blob([new Uint8Array([1,2,3])]));
+  if (url.endsWith("vector/upload")) return failVectorUpload
+    ? reply({error:"GeoJSON inválido"},400)
+    : reply({path:"district.geojson", name:"district.geojson", feature_count:2, source_crs:"EPSG:4326"});
   if (url.endsWith("upload")) return reply({path:"uploaded", width:16, height:16});
   if (url.endsWith("storage")) return reply({tiles:1048576});
   if (url.includes("/jobs/")) return reply({stage:"Luz", percent:33, eta:2});
@@ -140,6 +178,25 @@ test("test_preview_order_and_progress", async t => {
   assert.match($("toast").textContent, /PNG 192/);
 });
 
+test("test_export_format_tracks_georeference_and_requests_geotiff", async t => {
+  t.mock.timers.enable({apis:["setTimeout", "setInterval"]});
+  state.previewRes = 384;
+  schedulePreview();
+  t.mock.timers.tick(40);
+  const request = requests.at(-1);
+  request.resolve(reply({}, 200, {"X-Georeferenced":"true", "X-Elevation-Min-M":"-200", "X-Elevation-Max-M":"3614"}));
+  await flush();
+  assert.equal($("export-geotiff").disabled, false);
+  assert.deepEqual(state.dem.elevation_range_m, [-200, 3614]);
+  $("export-format").value = "geotiff";
+  $("export-format").onchange();
+  assert.match($("download-btn").textContent, /GeoTIFF/);
+  $("export-res").value = "2048";
+  await runHighResDownload();
+  assert.equal(JSON.parse(exports.at(-1).body).output_format, "geotiff");
+  assert.match($("toast").textContent, /GeoTIFF/);
+});
+
 test("test_controls_and_storage", async t => {
   t.mock.timers.enable({apis:["setTimeout","setInterval"]});
   $("storage").open = true;
@@ -152,13 +209,24 @@ test("test_controls_and_storage", async t => {
   $("place-list").children[0].click();
   $("cloud-type-grid").children[0].click();
   $("src-demo").click();
+  $("bbox-w").value = "1";
+  $("bbox-e").value = "0";
   $("src-bbox").click();
+  await flush();
   $("apply-bbox").click();
   assert.match($("toast").textContent, /inválidas/);
   for (const id of ["bbox-e","bbox-n"]) $(id).value = 1;
   for (const id of ["bbox-w","bbox-s"]) $(id).value = 0;
+  for (const id of ["bbox-w","bbox-s","bbox-e","bbox-n"]) $(id).oninput({target:$(id)});
+  t.mock.timers.tick(260);
+  await flush();
   $("apply-bbox").click();
   assert.deepEqual(state.dem.bbox,[0,0,1,1]);
+  const activeScene = structuredClone(state.dem);
+  state.tileEstimate = {downloadable:false};
+  $("apply-bbox").click();
+  assert.deepEqual(state.dem, activeScene);
+  assert.match($("toast").textContent, /reduza a área/);
   for (const id of ["dem-file-input","overlay-file-input"]) {
     $(id).onchange({target:{files:[{name:"a.png"}]}});
   }
@@ -172,6 +240,118 @@ test("test_controls_and_storage", async t => {
   $("chk-cast-shadows").onchange({target:{checked:false}});
   assert.ok($("shadow-sliders").hidden);
   $("btn-cloud-seed").click();
+});
+
+test("test_vector_upload_failure_preserves_layer_and_native_controls", async t => {
+  t.mock.timers.enable({apis:["setTimeout", "setInterval"]});
+  const previous = {path:"old.geojson", enabled:true, clip:true, name:"old.geojson"};
+  state.vector = structuredClone(previous);
+  let pickerOpened = false;
+  $("vector-file-input").onclick = () => { pickerOpened = true; };
+  $("vector-upload-btn").click();
+  assert.equal(pickerOpened, true);
+  $("vector-file-input").onchange({target:{files:[]}});
+  failVectorUpload = true;
+  $("vector-file-input").onchange({target:{files:[{name:"invalid.geojson"}]}});
+  await flush();
+  assert.deepEqual(state.vector, previous);
+  assert.match($("toast").textContent, /GeoJSON inválido/);
+
+  failVectorUpload = false;
+  $("vector-file-input").onchange({target:{files:[{name:"district.geojson"}]}});
+  await flush();
+  assert.equal(state.vector.path, "district.geojson");
+  assert.equal(state.vector.enabled, true);
+  $("vector-enabled").onchange({target:{checked:false}});
+  assert.equal(state.vector.enabled, false);
+  $("vector-enabled").onchange({target:{checked:true}});
+  assert.equal(state.vector.enabled, true);
+  $("vector-clip").onchange({target:{checked:true}});
+  assert.equal(state.vector.clip, true);
+  $("vector-clip").onchange({target:{checked:false}});
+  assert.equal(state.vector.clip, false);
+  $("vector-clear-btn").click();
+  assert.equal(state.vector.path, null);
+});
+
+test("test_cartography_controls_update_the_render_spec", t => {
+  t.mock.timers.enable({apis:["setTimeout"]});
+  const previous = structuredClone(state.cartography);
+  $("cart-contours").onchange({target:{checked:true}});
+  $("cart-contour-interval").onchange({target:{value:"25"}});
+  $("cart-scale-anchor").onchange({target:{value:"top-left"}});
+  $("cart-grid").onchange({target:{checked:true}});
+  $("cart-grid-crs").onchange({target:{value:"EPSG:32610"}});
+  $("cart-line-color").onchange({target:{value:"#12ab34"}});
+  const spec = buildSpec(768,"fast");
+  assert.equal(spec.cartography.contours_enabled,true);
+  assert.equal(spec.cartography.contour_interval_m,25);
+  assert.equal(spec.cartography.scale_anchor,"top-left");
+  assert.equal(spec.cartography.grid_crs,"EPSG:32610");
+  assert.equal(spec.cartography.line_color,"#12ab34");
+  assert.match(html,/Elementos cartográficos/);
+  Object.assign(state.cartography,previous);
+});
+
+test("test_map_area_selection_updates_bbox_without_changing_active_scene", async t => {
+  t.mock.timers.enable({apis:["setTimeout", "setInterval"]});
+  const map = await import("../web/map.js").catch(() => ({}));
+  assert.equal(typeof map.initTerrariumMap, "function");
+
+  const previousScene = structuredClone(state.dem);
+  $("src-bbox").click();
+  await flush();
+  const previewImages = tileImages.filter(image => image.src?.startsWith("/api/tiles/preview/"));
+  previewImages.forEach(image => { image.complete = true; image.naturalWidth = 256; });
+  previewImages[0]?.onload();
+  assert.ok(drawImageCalls > 0);
+  previewImages.at(-1)?.onerror();
+  assert.match($("map-status").textContent, /cena atual foi preservada/);
+
+  const canvas = $("terrarium-map");
+  canvas.onpointerdown({button:0,pointerId:1,clientX:40,clientY:40,preventDefault(){}});
+  canvas.onpointermove({pointerId:1,clientX:45,clientY:45});
+  canvas.onpointerup({pointerId:1,clientX:45,clientY:45});
+  canvas.onkeydown({key:"ArrowLeft",preventDefault(){}});
+  canvas.onkeydown({key:"+",preventDefault(){}});
+  canvas.onkeydown({key:"-",preventDefault(){}});
+  $("map-zoom-in").click();
+  $("map-zoom-out").click();
+
+  $("map-select-toggle").click();
+  canvas.onpointerdown({button:0,pointerId:1,clientX:20,clientY:20,preventDefault(){}});
+  canvas.onpointermove({pointerId:1,clientX:80,clientY:80});
+  canvas.onpointerup({pointerId:1,clientX:80,clientY:80});
+  await flush();
+
+  const west = Number($("bbox-w").value), south = Number($("bbox-s").value);
+  const east = Number($("bbox-e").value), north = Number($("bbox-n").value);
+  assert.ok(west < east && south < north);
+  assert.deepEqual(state.dem, previousScene);
+  assert.ok(estimates.length > 0);
+
+  state.dem.source = "terrarium";
+  const activeScene = structuredClone(state.dem);
+  estimateBytes = 3 * 1024 * 1024;
+  await map.refreshTileEstimate();
+  assert.match($("bbox-estimate").textContent, /3.0 MiB/);
+  estimateDownloadable = false;
+  await map.refreshTileEstimate();
+  assert.equal($("apply-bbox").disabled, true);
+  assert.equal($("download-btn").disabled, true);
+  const previousExports = exports.length;
+  await runHighResDownload();
+  assert.equal(exports.length, previousExports);
+  assert.match($("toast").textContent, /reduza a área/);
+  estimateFails = true;
+  await map.refreshTileEstimate();
+  assert.match($("map-status").textContent, /cena atual foi preservada/);
+  assert.deepEqual(state.dem, activeScene);
+  Object.assign(state.dem, previousScene);
+  estimateFails = false;
+  estimateDownloadable = true;
+  estimateBytes = null;
+  await map.refreshTileEstimate();
 });
 
 test("test_viewport", t => {
@@ -278,6 +458,8 @@ test("test_projects_search_favorites_and_panels", async t => {
   assert.equal(state.zoom,2.5);
   assert.equal(state.panX,12);
   assert.equal(state.panY,14);
+  assert.equal(state.cartography.contours_enabled,true);
+  assert.equal(state.cartography.contour_interval_m,25);
   failRecentDownload = true;
   $("recent-projects").children[0].click();
   await flush();
@@ -379,4 +561,110 @@ test("test_projects_search_favorites_and_panels", async t => {
   initSettings(catalog);
   await flush();
   failStatusError = false;
+});
+
+test("test_custom_palette_editor_adds_edits_and_removes_altitudes", async t => {
+  t.mock.timers.enable({apis:["setTimeout", "setInterval"]});
+  const settings = await import("../web/settings.js");
+  const controls = await import("../web/controls.js");
+  controls.bindControls();
+  state.dem.elevation_range_m = [-200, 1800];
+  state.style.palette = "clay_cycles";
+  state.style.custom_palette = [];
+  $("sel-palette").onchange({target:{value:"custom"}});
+  assert.deepEqual(state.style.custom_palette, [[-200, "#31572c"], [1800, "#fff3b0"]]);
+  assert.deepEqual(buildSpec(384, "fast").style.custom_palette, state.style.custom_palette);
+  settings.initSettings(catalog);
+  assert.equal($("custom-palette-editor").hidden, false);
+  assert.match($("palette-range").textContent, /-200.0 a 1800.0 m/);
+  assert.equal($("palette-stops").children.length, 2);
+
+  $("palette-add-stop").click();
+  assert.equal(state.style.custom_palette.length, 3);
+  assert.equal(state.style.custom_palette[1][0], 800);
+  const altitude = $("palette-stops").children[1].children[0].children[0];
+  const color = $("palette-stops").children[1].children[1].children[0];
+  color.value = "#16a34a";
+  color.onchange({target:color});
+  assert.equal(state.style.custom_palette[1][1], "#16a34a");
+  altitude.value = "900";
+  altitude.onchange({target:altitude});
+  assert.equal(state.style.custom_palette[1][0], 900);
+  assert.match($("palette-error").textContent, /^$/);
+  $("palette-stops").children[1].children[2].click();
+  assert.equal(state.style.custom_palette.length, 2);
+});
+
+test("test_custom_palette_range_error_updates_the_editor", () => {
+  state.style.palette = "custom";
+  const updated = updatePaletteRangeFromError("Paleta inválida. Faixa do DEM: -50 até 1200 m");
+  assert.equal(updated, true);
+  assert.deepEqual(state.dem.elevation_range_m, [-50, 1200]);
+  assert.match($("palette-range").textContent, /-50.0 a 1200.0 m/);
+  assert.equal(updatePaletteRangeFromError("Erro sem faixa"), false);
+  assert.equal(updatePaletteRangeFromError("Faixa do DEM: 1200 até -50 m"), false);
+});
+
+test("test_custom_palette_uses_safe_bounds_for_float32_dem_ranges", async t => {
+  t.mock.timers.enable({apis:["setTimeout", "setInterval"]});
+  const {editableAltitudeRange, formatAltitudeRange} = await import("../web/altitude.js");
+  const settings = await import("../web/settings.js");
+  const controls = await import("../web/controls.js");
+  state.dem.elevation_range_m = [1000.0010986328125, 3105.138427734375];
+  state.style.palette = "clay_cycles";
+  state.style.custom_palette = [];
+  controls.bindControls();
+  assert.deepEqual(editableAltitudeRange(state.dem.elevation_range_m), [1000.0011, 3105.1384]);
+  assert.equal(formatAltitudeRange(state.dem.elevation_range_m), "1000.0011 a 3105.1384");
+  assert.equal(editableAltitudeRange(null), null);
+  assert.deepEqual(editableAltitudeRange([1.00001, 1.00002]), [1.00001, 1.00002]);
+  assert.equal(formatAltitudeRange([-200, 1800]), "-200.0 a 1800.0");
+  const selector = $("sel-palette");
+  selector.value = "custom";
+  selector.onchange({target: selector});
+  settings.initSettings(catalog);
+
+  assert.deepEqual(state.style.custom_palette, [[1000.0011, "#31572c"], [3105.1384, "#fff3b0"]]);
+  assert.equal($("palette-range").textContent, "Faixa do DEM: 1000.0011 a 3105.1384 m");
+  assert.equal(updatePaletteRangeFromError(
+    "Paleta fora da faixa do DEM: Faixa do DEM: 1000.0010986328125 até 3105.138427734375 m"), true);
+  assert.deepEqual(state.dem.elevation_range_m, [1000.0010986328125, 3105.138427734375]);
+  assert.equal($("palette-range").textContent, "Faixa do DEM: 1000.0011 a 3105.1384 m");
+});
+
+test("test_solar_controls_roundtrip_without_changing_manual_light", async t => {
+  t.mock.timers.enable({apis:["setTimeout", "setInterval"]});
+  const controls = await import("../web/controls.js");
+  controls.bindControls();
+  state.light.azimuth = 222;
+  state.light.elevation = 31;
+  state.light.sun_intensity = 1.8;
+  state.light.cast_shadows = false;
+  $("solar-date").value = "2024-11-03";
+  $("solar-time").value = "01:30";
+  $("solar-timezone").value = "America/Denver";
+  $("solar-latitude").value = "39.7";
+  $("solar-longitude").value = "-105";
+  $("solar-calculate").click();
+  assert.deepEqual(state.solar, {
+    enabled: true, latitude: 39.7, longitude: -105, local_date: "2024-11-03",
+    local_time: "01:30", timezone: "America/Denver",
+  });
+  assert.deepEqual(buildSpec(384, "fast").solar, state.solar);
+  assert.deepEqual([state.light.azimuth,state.light.elevation,state.light.sun_intensity,state.light.cast_shadows],
+    [222,31,1.8,false]);
+
+  state.solarPosition = {azimuth_deg:98.3,elevation_deg:47.3,is_above_horizon:true,
+    ambiguous_local_time:true,utc_offset_minutes:-360};
+  document.dispatchEvent(new Event("toporender:solar-position"));
+  assert.match($("solar-status").textContent, /primeira ocorrência \(UTC−06:00\)/);
+  assert.equal($("sl-el").disabled, true);
+  $("chk-solar-enabled").checked = false;
+  $("chk-solar-enabled").onchange({target:$("chk-solar-enabled")});
+  assert.equal(state.solar.enabled, false);
+  assert.equal($("sl-el").disabled, false);
+  assert.equal(state.light.azimuth, 222);
+  assert.equal(state.light.elevation, 31);
+  assert.equal($("out-az").textContent, "222°");
+  assert.equal($("out-el").textContent, "31°");
 });

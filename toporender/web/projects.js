@@ -2,6 +2,7 @@ import { $, state, buildSpec, showToast } from "./state.js";
 import { schedulePreview, setPendingFrame } from "./preview.js";
 import { resetHistory } from "./history.js";
 import { syncSceneUI } from "./scene.js";
+import { refreshPaletteEditor } from "./settings.js";
 
 const RECOVERY_KEY = "toporender.recovery.v1";
 const MAX_RECENTS = 12;
@@ -20,8 +21,10 @@ function sceneSpec() {
 
 function setScene(spec, ui = {}) {
   const savedCatalog = state.catalog;
-  for (const key of ["preset", "dem", "terrain", "floor", "light", "style", "clouds"])
+  for (const key of ["preset", "dem", "terrain", "floor", "light", "solar", "style", "clouds", "vector", "cartography"])
     if (spec[key]) state[key] = structuredClone(spec[key]);
+  state.solarPosition = null;
+  state.dem.elevation_range_m = null;
   state.catalog = savedCatalog;
   state.previewRes = ui.previewRes || spec.render?.long_side || 1024;
   const frame = ui.zoom ? {zoom: ui.zoom, panX: ui.panX, panY: ui.panY} : null;
@@ -33,6 +36,7 @@ function setScene(spec, ui = {}) {
   $("project-name").value = ui.name || "Projeto sem título";
   state.fittedOnce = false;
   syncSceneUI();
+  refreshPaletteEditor();
   resetHistory();
   schedulePreview(10);
 }

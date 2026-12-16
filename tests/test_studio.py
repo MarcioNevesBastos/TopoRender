@@ -76,7 +76,26 @@ def test_studio_files(api, tmp_path, monkeypatch):
         data = {"dem": {"source": "file", "path": str(bad)}}
         assert requests.post(api+"preview", json=data).status_code == 400
     assert requests.post(api+"render", json={"style": {"overlay_path": str(link)}}).status_code == 400
-    assert requests.post(api+"preview", json=dict(SCENE, style={"overlay_path": str(path)})).ok
+    preview = requests.post(api+"preview", json=dict(SCENE, style={"overlay_path": str(path)}))
+    assert preview.ok
+    assert float(preview.headers["X-Elevation-Min-M"]) < float(preview.headers["X-Elevation-Max-M"])
+
+
+def test_solar_preview_reports_position_and_night_lighting(api):
+    spec = {**SCENE, "solar": {
+        "enabled": True, "latitude": 69.65, "longitude": 18.96,
+        "local_date": "2024-12-21", "local_time": "12:00", "timezone": "Europe/Oslo",
+    }}
+    response = requests.post(api + "preview", json=spec)
+    assert response.ok
+    assert response.headers["X-Solar-Above-Horizon"] == "false"
+    assert float(response.headers["X-Solar-Elevation"]) < 0
+    assert response.headers["X-Solar-Azimuth"]
+    assert response.headers["X-Solar-Latitude"] == "69.650000"
+    assert response.headers["X-Solar-Longitude"] == "18.960000"
+    assert requests.post(api + "preview", json={**SCENE, "solar": {
+        "enabled": True, "local_date": "2024-12-21", "local_time": "12:00",
+    }}).status_code == 400
 
 
 def test_geotiff(tmp_path, monkeypatch):
@@ -88,6 +107,140 @@ def test_geotiff(tmp_path, monkeypatch):
         out.write(np.ones((16, 16), dtype="float32"), 1)
     raw = path.read_bytes()
     assert storage.upload(io.BytesIO(raw), "x.tif", len(raw))["width"] == 16
+
+
+def test_cartographic_overlay_matches_preview_and_geotiff(tmp_path):
+    import rasterio
+    from affine import Affine
+
+    source, output = tmp_path / "cartographic-source.tif", tmp_path / "cartographic-output.tif"
+    elevation = np.repeat((np.arange(24, dtype=np.float32) * 100)[:, None], 24, axis=1)
+    elevation[10, 10] = -9999
+    transform = Affine(10, 0, 500000, 0, -10, 400000)
+    with rasterio.open(source, "w", driver="GTiff", width=24, height=24, count=1,
+                       dtype="float32", crs="EPSG:32610", transform=transform,
+                       nodata=-9999) as dataset:
+        dataset.write(elevation, 1)
+    spec = parse_spec({
+        "dem": {"source": "file", "path": str(source)},
+        "cartography": {"contours_enabled": True, "contour_interval_m": 1200,
+                        "scale_bar_enabled": True, "north_arrow_enabled": True,
+                        "grid_enabled": True, "grid_interval": 60,
+                        "grid_crs": "EPSG:32610", "labels_enabled": True,
+                        "line_color": "#00FF00"},
+        "render": {"long_side": 24, "quality": "fast"},
+    })
+    engine = RenderEngine()
+    preview = engine.render(spec, fmt="png")
+    engine.render_geotiff(spec, output)
+
+    with Image.open(io.BytesIO(preview.image_bytes)) as rendered:
+        preview_rgb = np.asarray(rendered.convert("RGB"))
+    with rasterio.open(output) as dataset:
+        exported_rgb = np.moveaxis(dataset.read((1, 2, 3)), 0, 2)
+        assert dataset.crs.to_string() == "EPSG:32610"
+        assert not dataset.dataset_mask()[10, 10]
+    assert np.array_equal(preview_rgb, exported_rgb)
+    assert ((preview_rgb[:, :, 1] > preview_rgb[:, :, 0] + 100) &
+            (preview_rgb[:, :, 1] > preview_rgb[:, :, 2] + 100)).any()
+
+
+def test_geotiff_export_api_requires_reference_and_serves_raster(api, tmp_path):
+    import rasterio
+    from affine import Affine
+
+    uploads = tmp_path / "uploads"
+    uploads.mkdir()
+    source = uploads / "source.tif"
+    transform = Affine(30, 4, 500000, 3, -30, 4100000)
+    values = np.full((32, 32), 100, dtype=np.float32)
+    values[14:16, 14:16] = -9999
+    with rasterio.open(source, "w", driver="GTiff", count=1, dtype="float32", width=32, height=32,
+                       crs="EPSG:32610", transform=transform, nodata=-9999) as dataset:
+        dataset.write(values, 1)
+
+    spec = {"dem": {"source": "file", "path": str(source)},
+            "render": {"long_side": 32, "quality": "fast"}, "output_format": "geotiff"}
+    preview = requests.post(api + "preview", json=spec)
+    assert preview.headers["X-Georeferenced"] == "true"
+    result = requests.post(api + "render", json=spec)
+    assert result.status_code == 200
+    metadata = result.json()
+    assert metadata["format"] == "geotiff"
+    download = requests.get(api[:-5] + metadata["url"])
+    assert download.headers["Content-Type"] == "image/tiff"
+    with rasterio.MemoryFile(download.content) as memory_file, memory_file.open() as dataset:
+        assert dataset.crs.to_string() == "EPSG:32610"
+        assert dataset.transform == transform
+        assert not (dataset.dataset_mask()[14:16, 14:16] > 0).any()
+    image = uploads / "unreferenced.png"
+    image.write_bytes(png(32))
+    invalid = dict(spec, dem={"source": "file", "path": str(image)})
+    assert requests.post(api + "render", json=invalid).status_code == 400
+    invalid["output_format"] = "unknown"
+    assert requests.post(api + "render", json=invalid).status_code == 400
+
+
+def test_vector_upload_and_clip_are_applied_to_geotiff(api, tmp_path):
+    import json
+    import rasterio
+    from affine import Affine
+
+    source = tmp_path / "source.tif"
+    with rasterio.open(source, "w", driver="GTiff", count=1, dtype="float32", width=16, height=16,
+                       crs="EPSG:4326", transform=Affine(1, 0, 0, 0, -1, 16)) as dataset:
+        dataset.write(np.full((16, 16), 100, dtype=np.float32), 1)
+    dem_asset = requests.post(api + "upload", data=source.read_bytes(),
+                              headers={"X-Filename": "source.tif"}).json()
+    polygon = {"type": "Polygon", "coordinates": [[[4, 4], [12, 4], [12, 12],
+                                                       [4, 12], [4, 4]],
+                                                      [[6, 6], [6, 10], [10, 10], [10, 6], [6, 6]]]}
+    payload = {"type": "FeatureCollection", "crs": {"type": "name", "properties": {"name": "EPSG:4326"}},
+               "features": [{"type": "Feature", "properties": {}, "geometry": polygon}]}
+    imported = requests.post(api + "vector/upload", data=json.dumps(payload),
+                             headers={"X-Filename": "district.geojson"})
+    assert imported.status_code == 200
+    assert imported.json()["feature_count"] == 1
+    terrain = {"dem": {"source": "file", "path": dem_asset["path"]},
+               "render": {"long_side": 16, "quality": "fast"}}
+    base_preview = requests.post(api + "preview", json=terrain)
+    outline_preview = requests.post(api + "preview", json={**terrain,
+        "vector": {"path": imported.json()["path"], "enabled": True}})
+    assert base_preview.status_code == outline_preview.status_code == 200
+    assert base_preview.content != outline_preview.content
+
+    result = requests.post(api + "render", json={
+        "dem": {"source": "file", "path": dem_asset["path"]},
+        "vector": {"path": imported.json()["path"], "enabled": True, "clip": True},
+        "render": {"long_side": 16, "quality": "fast"},
+        "output_format": "geotiff",
+    })
+    assert result.status_code == 200
+    response = requests.get(api[:-5] + result.json()["url"])
+    with rasterio.MemoryFile(response.content) as memory_file, memory_file.open() as dataset:
+        mask = dataset.dataset_mask()
+        assert mask.any()
+        assert not mask.all()
+        assert not mask[1, 1]
+        assert mask[5, 5]
+        assert not mask[7:9, 7:9].any()
+
+    failed = requests.post(api + "vector/upload", data=b"not geojson",
+                           headers={"X-Filename": "bad.geojson"})
+    assert failed.status_code == 400
+
+    outside = {"type": "Polygon", "coordinates": [[[20, 4], [24, 4], [24, 8],
+                                                       [20, 8], [20, 4]]]}
+    payload["features"][0]["geometry"] = outside
+    no_intersection = requests.post(api + "vector/upload", data=json.dumps(payload),
+                                    headers={"X-Filename": "outside.geojson"}).json()
+    rejected = requests.post(api + "preview", json={
+        "dem": {"source": "file", "path": dem_asset["path"]},
+        "vector": {"path": no_intersection["path"], "clip": True},
+        "render": {"long_side": 16, "quality": "fast"},
+    })
+    assert rejected.status_code == 400
+    assert "interseção" in rejected.json()["error"]
 
 
 def test_export_budget_and_cache(api, tmp_path, monkeypatch):
@@ -165,6 +318,121 @@ def test_tiles(tmp_path, monkeypatch):
     assert dem._download_tile(1, 0, 0) == path
 
 
+def test_estimate_terrarium_tiles_for_known_bbox(tmp_path, monkeypatch):
+    monkeypatch.setattr(dem, "APP_HOME", tmp_path)
+    estimate_tiles = getattr(dem, "estimate_terrarium_tiles", None)
+    assert callable(estimate_tiles)
+
+    result = estimate_tiles((0.0, 0.0, 1.0, 1.0), 128)
+
+    assert result.zoom == 8
+    assert result.tile_count == 4
+    assert result.downloadable is True
+    assert result.estimated_bytes is None
+
+
+def test_estimate_terrarium_rejects_invalid_bbox_and_excessive_area():
+    estimate_tiles = getattr(dem, "estimate_terrarium_tiles", None)
+    assert callable(estimate_tiles)
+    for bbox in (
+        (1.0, 0.0, 0.0, 1.0),
+        (0.0, -86.0, 1.0, 0.0),
+        None,
+        ("invalid", 0.0, 1.0, 1.0),
+        (float("nan"), 0.0, 1.0, 1.0),
+    ):
+        with pytest.raises(ValueError):
+            estimate_tiles(bbox, 128)
+    for resolution in (True, 128.0):
+        with pytest.raises(ValueError):
+            estimate_tiles((0.0, 0.0, 1.0, 1.0), resolution)
+
+    oversized = estimate_tiles((-100.0, -60.0, 100.0, 60.0), 8192)
+    assert oversized.tile_count > dem.MAX_TILES
+    assert oversized.downloadable is False
+
+
+def test_estimate_terrarium_storage_uses_zoom_samples_then_cache_median(tmp_path, monkeypatch):
+    from PIL import Image
+
+    cache = tmp_path / "tiles"
+    zoom_tile = cache / "8" / "128" / "127.png"
+    fallback_tile = cache / "7" / "64" / "63.png"
+    zoom_tile.parent.mkdir(parents=True)
+    fallback_tile.parent.mkdir(parents=True)
+    Image.new("RGB", (dem.TILE_SIZE, dem.TILE_SIZE), "green").save(zoom_tile)
+    monkeypatch.setattr(dem, "APP_HOME", tmp_path)
+
+    zoom_estimate = dem.estimate_terrarium_tiles((0.0, 0.0, 1.0, 1.0), 128)
+    assert zoom_estimate.estimated_bytes == zoom_tile.stat().st_size * 4
+
+    zoom_tile.unlink()
+    Image.new("RGB", (dem.TILE_SIZE, dem.TILE_SIZE), "blue").save(fallback_tile)
+    fallback_estimate = dem.estimate_terrarium_tiles((0.0, 0.0, 1.0, 1.0), 128)
+    assert fallback_estimate.estimated_bytes == fallback_tile.stat().st_size * 4
+
+
+def test_load_terrarium_reuses_tile_plan_and_preserves_spatial_reference(tmp_path, monkeypatch):
+    from PIL import Image
+
+    monkeypatch.setattr(dem, "APP_HOME", tmp_path)
+    bbox = (0.0, 0.0, 1.0, 1.0)
+    plan = dem._terrarium_tile_plan(bbox, 128)
+    tx0, ty0, tx1, ty1 = plan.tiles
+    for tile_y in range(ty0, ty1 + 1):
+        for tile_x in range(tx0, tx1 + 1):
+            path = tmp_path / "tiles" / str(plan.zoom) / str(tile_x) / f"{tile_y}.png"
+            path.parent.mkdir(parents=True, exist_ok=True)
+            Image.new("RGB", (dem.TILE_SIZE, dem.TILE_SIZE), "green").save(path)
+
+    grid = dem.load_terrarium_dem(bbox, 128)
+    assert grid.spatial_ref.crs == "EPSG:3857"
+    assert grid.spatial_ref.width == grid.elev.shape[1]
+    assert grid.spatial_ref.height == grid.elev.shape[0]
+    assert grid.core_shape == (128, 128)
+    with pytest.raises(ValueError, match="limite de tiles"):
+        dem.load_terrarium_dem((-100.0, -60.0, 100.0, 60.0), 8192)
+
+
+def test_tile_estimate_api_validates_payload(api):
+    result = requests.post(api + "tiles/estimate", json={"bbox": [0, 0, 1, 1], "long_side": 128})
+    assert result.status_code == 200
+    assert result.json() == {"zoom": 8, "tile_count": 4, "estimated_bytes": None, "downloadable": True}
+    for payload in (
+        {"bbox": [1, 0, 0, 1], "long_side": 128},
+        {"bbox": [0, 0, 1, 1], "long_side": 9000},
+        {"bbox": [0, 0, 1, 1], "long_side": 128, "path": "/etc/passwd"},
+    ):
+        response = requests.post(api + "tiles/estimate", json=payload)
+        assert response.status_code == 400
+        assert "/etc/passwd" not in response.text
+
+
+def test_terrarium_preview_tile_returns_color_relief(api, tmp_path, monkeypatch):
+    from PIL import Image
+
+    monkeypatch.setattr(dem, "APP_HOME", tmp_path)
+    cache = tmp_path / "tiles" / "3" / "4"
+    cache.mkdir(parents=True)
+    relief = np.zeros((dem.TILE_SIZE, dem.TILE_SIZE, 3), dtype=np.uint8)
+    relief[:, :, 0] = np.arange(dem.TILE_SIZE, dtype=np.uint8)
+    relief[:, :, 1] = 128
+    Image.fromarray(relief).save(cache / "2.png")
+
+    response = requests.get(api[:-5] + "/api/tiles/preview/3/4/2.png")
+    assert response.status_code == 200
+    assert response.headers["Content-Type"] == "image/png"
+    with Image.open(io.BytesIO(response.content)) as image:
+        assert image.size == (dem.TILE_SIZE, dem.TILE_SIZE)
+        assert len(image.convert("RGB").getcolors(dem.TILE_SIZE ** 2)) > 1
+
+    invalid = requests.get(api[:-5] + "/api/tiles/preview/3/8/0.png")
+    assert invalid.status_code == 400
+    traversal = requests.get(api[:-5] + f"/api/tiles/preview/{tmp_path}/tile.png")
+    assert traversal.status_code == 400
+    assert str(tmp_path) not in traversal.text
+
+
 def test_http_rejections(api):
     for method in (requests.get, requests.post):
         assert method(api+"catalog", headers={"Host":"outside.invalid"}).status_code == 403
@@ -177,7 +445,7 @@ def test_http_rejections(api):
 
 
 def test_static_modules(api):
-    for asset in ("state", "controls", "api", "preview", "viewport", "app", "history", "projects", "settings", "scene", "compare"):
+    for asset in ("state", "controls", "api", "preview", "viewport", "app", "history", "projects", "settings", "scene", "compare", "map", "altitude"):
         assert requests.get(api[:-4]+asset+".js").ok
 
 

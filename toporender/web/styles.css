@@ -270,6 +270,26 @@ input[type="range"] {
   cursor: pointer;
 }
 
+.custom-palette-editor { margin: 8px 0 12px; }
+.palette-stop {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 58px 32px;
+  align-items: end;
+  gap: 5px;
+  margin: 8px 0;
+}
+.palette-stop label { min-width: 0; color: var(--muted); font-size: 11px; }
+.palette-stop input[type="number"] {
+  width: 100%; min-width: 0; margin-top: 3px; padding: 5px;
+  color: var(--text); background: var(--surface); border: 1px solid var(--border); border-radius: 5px;
+}
+.palette-stop input[type="color"] {
+  width: 100%; height: 29px; margin-top: 3px; padding: 2px;
+  background: var(--surface); border: 1px solid var(--border); border-radius: 5px;
+}
+.palette-stop .btn { min-width: 0; padding: 5px; }
+.custom-palette-editor #palette-error:not(:empty) { color: var(--err); }
+
 .grid-2 { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
 .color-row { margin-top: 10px; }
 
@@ -352,6 +372,15 @@ input[type="range"] {
   touch-action: none;
 }
 .compass:active { cursor: grabbing; border-color: var(--accent); }
+.compass.is-solar { cursor: default; pointer-events: none; opacity: .85; }
+.solar-calculator { margin-top: 14px; padding: 10px; border: 1px solid var(--border); border-radius: 7px; background: var(--surface); }
+.solar-toggle { margin-top: 0; }
+.solar-fields { display: grid; gap: 7px; margin-top: 6px; }
+#solar-fields .field { flex-direction: column; align-items: stretch; margin-top: 0; min-width: 0; }
+#solar-fields .field input { width: 100%; min-width: 0; background: var(--surface); color: var(--text); border: 1px solid var(--border); border-radius: 6px; padding: 5px 8px; }
+#solar-fields input:focus-visible, #solar-calculate:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+.solar-status { margin-top: 8px; color: var(--muted); font-size: 11px; line-height: 1.4; }
+.solar-status.is-error { color: var(--err); }
 
 .c-lbl {
   position: absolute;
@@ -502,6 +531,21 @@ input[type="range"] {
 .toast.is-error { border-color: var(--err); color: #fecaca; }
 
 .bbox-box { margin-top: 8px; }
+.terrarium-map { display:grid; gap:7px; margin:8px 0 12px; }
+.map-toolbar,.map-zoom-controls { display:flex; align-items:center; gap:6px; }
+.map-toolbar { justify-content:space-between; }
+.map-zoom-controls .btn { flex:none; min-width:32px; }
+#map-zoom-label { min-width:44px; color:var(--muted); text-align:center; font-size:12px; }
+#terrarium-map { display:block; width:100%; height:200px; border:1px solid var(--border); border-radius:6px; background:#26352f; touch-action:none; cursor:grab; }
+#terrarium-map:focus-visible { outline:2px solid var(--accent); outline-offset:2px; }
+#terrarium-map.is-selecting { cursor:crosshair; }
+.map-help,.map-status,.map-estimate { margin:0; font-size:12px; line-height:1.4; }
+.map-help,.map-status { color:var(--muted); }
+.map-estimate { padding:7px 8px; border-radius:5px; background:var(--surface); color:var(--text); }
+.map-estimate.is-error,.map-status.is-error { color:var(--err); }
+#bbox-box .grid-2 { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+#bbox-box .field { min-width:0; flex-direction:column; align-items:stretch; }
+#bbox-box .field input { width:100%; min-width:0; }
 
 .color-swatches-row {
   display: flex;
@@ -700,6 +744,7 @@ body { display: flex; flex-direction: column; height: 100dvh; }
 .export { margin-left:auto;position:relative;z-index:31 }
 summary { cursor:pointer;list-style:none }
 .topbar-actions { position:absolute;right:0;top:45px;background:var(--panel);border:1px solid var(--border);padding:16px;z-index:30;display:grid;gap:12px;border-radius:6px }
+.export-format-hint { max-width:280px;color:var(--muted);font-size:12px;line-height:1.4 }
 .select-inline { justify-content:space-between }
 #fullscreen { font-size:22px;border:none;background:none }
 .recovery-banner { margin:8px auto;min-height:36px;width:min(92%,1060px);border:1px solid #775c34;border-radius:6px;background:#372f23;padding:3px 10px;font-size:16px }

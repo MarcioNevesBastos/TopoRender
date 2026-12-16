@@ -1,12 +1,33 @@
 import { $, state, showToast } from "./state.js";
 import { uploadRawFile } from "./api.js";
 import { schedulePreview, runHighResDownload } from "./preview.js";
+import { initTerrariumMap, openTerrariumMap } from "./map.js";
+import { refreshPaletteEditor } from "./settings.js";
+import { editableAltitudeRange } from "./altitude.js";
+
+function clearElevationRange() {
+  state.dem.elevation_range_m = null;
+  state.solarPosition = null;
+  document.dispatchEvent(new Event("toporender:solar-position"));
+  refreshPaletteEditor();
+}
+
+function defaultCustomPalette(paletteId) {
+  const range = editableAltitudeRange(state.dem.elevation_range_m);
+  if (!range) return [];
+  const palette = state.catalog?.palettes.find((item) => item.id === paletteId);
+  const colors = palette?.stops || ["#31572c", "#fff3b0"];
+  return [[range[0], colors[0]], [range[1], colors.at(-1)]];
+}
 
 async function uploadDemFile(file) {
   try {
     showToast(`Enviando ${file.name}…`);
     const info = await uploadRawFile(file);
-    state.dem = { source: "file", path: info.path, bbox: null, label: info.name };
+    state.dem = { source: "file", path: info.path, bbox: null, label: info.name, elevation_range_m: null };
+    clearElevationRange();
+    state.tileEstimate = null;
+    $("download-btn").disabled = false;
     const dims = info.width ? ` (${info.width}×${info.height} px)` : "";
     $("dem-status").textContent = `DEM local: ${info.name}${dims}`;
     setActiveSourceBtn("src-upload");
@@ -32,10 +53,24 @@ async function uploadOverlayFile(file) {
   }
 }
 
+async function uploadVectorFile(file) {
+  try {
+    showToast(`Importando ${file.name}…`);
+    const info = await uploadRawFile(file, "/api/vector/upload");
+    state.vector = {path: info.path, enabled: true, clip: false, name: file.name,
+      feature_count: info.feature_count, source_crs: info.source_crs};
+    syncVectorControls();
+    schedulePreview(10);
+  } catch (err) {
+    showToast(err.message, true);
+  }
+}
+
 /* ---------------- Sun Compass ---------------- */
 
 function updateCompassUI() {
-  const az = state.light.azimuth;
+  const az = state.solar.enabled && state.solarPosition
+    ? state.solarPosition.azimuth_deg : state.light.azimuth;
   const rad = (az * Math.PI) / 180;
   const r = 41;
   $("compass-sun").style.left = `${56 + Math.sin(rad) * r}px`;
@@ -94,6 +129,37 @@ function applyPreset(presetId) {
 function syncInputsFromState() {
   syncTerrain();
   syncStyle();
+  syncVectorControls();
+  syncCartography();
+}
+
+function syncCartography() {
+  const controls = {
+    "cart-contours": "contours_enabled", "cart-contour-interval": "contour_interval_m",
+    "cart-scale": "scale_bar_enabled", "cart-scale-anchor": "scale_anchor",
+    "cart-north": "north_arrow_enabled", "cart-north-anchor": "north_anchor",
+    "cart-grid": "grid_enabled", "cart-grid-interval": "grid_interval",
+    "cart-grid-crs": "grid_crs", "cart-labels": "labels_enabled",
+    "cart-line-color": "line_color", "cart-line-width": "line_width",
+  };
+  for (const [id, key] of Object.entries(controls)) {
+    const control = $(id);
+    control.value = state.cartography[key];
+    if (control.type === "checkbox") control.checked = state.cartography[key];
+  }
+}
+
+function syncVectorControls() {
+  const loaded = Boolean(state.vector.path);
+  $("vector-enabled").checked = state.vector.enabled;
+  $("vector-clip").checked = state.vector.clip;
+  $("vector-enabled").disabled = !loaded;
+  $("vector-clip").disabled = !loaded;
+  $("vector-clear-btn").hidden = !loaded;
+  const details = [state.vector.name || state.vector.path?.split(/[\\/]/).pop()];
+  if (state.vector.feature_count) details.push(`${state.vector.feature_count} feições`);
+  if (state.vector.source_crs) details.push(state.vector.source_crs);
+  $("vector-status").textContent = loaded ? details.join(" · ") : "Nenhum limite carregado";
 }
 
 function syncTerrain() {
@@ -135,6 +201,7 @@ function syncTerrain() {
 function syncStyle() {
   // Style
   $("sel-palette").value = state.style.palette;
+  refreshPaletteEditor();
   $("sel-tonemap").value = state.style.tonemap;
   $("chk-water").checked = state.style.water_enabled;
   $("sl-snow").value = Math.round(state.style.snow * 100);
@@ -146,6 +213,7 @@ function syncStyle() {
   updateCompassUI();
   $("sl-el").value = state.light.elevation;
   $("out-el").textContent = `${Math.round(state.light.elevation)}°`;
+  syncSolarUI();
   $("sl-sun-angle").value = state.light.sun_angle;
   $("out-sun-angle").textContent = `${Number(state.light.sun_angle).toFixed(1)}°`;
   $("chk-sun-auto").checked = state.light.sun_color_auto;
@@ -181,6 +249,53 @@ function syncStyle() {
   $("out-c-seed").textContent = state.clouds.seed;
 }
 
+function syncSolarUI() {
+  const solar = state.solar;
+  $("solar-status").classList.remove("is-error");
+  updateCompassUI();
+  $("chk-solar-enabled").checked = solar.enabled;
+  $("solar-fields").hidden = !solar.enabled;
+  $("solar-date").value = solar.local_date || "";
+  $("solar-time").value = solar.local_time || "";
+  $("solar-timezone").value = solar.timezone || "UTC";
+  $("solar-latitude").value = solar.latitude ?? "";
+  $("solar-longitude").value = solar.longitude ?? "";
+  $("sl-el").disabled = solar.enabled;
+  $("sun-compass").classList.toggle("is-solar", solar.enabled);
+  const position = state.solarPosition;
+  if (!solar.enabled) {
+    $("sl-el").value = state.light.elevation;
+    $("out-el").textContent = Math.round(state.light.elevation) + "°";
+    $("solar-status").textContent = "Modo manual: direção e altura do Sol ficam sob controle do compasso.";
+  } else if (!position) {
+    $("solar-status").textContent = "Informe data, hora e fuso; as coordenadas podem vir do centro do DEM.";
+  } else {
+    $("solar-status").textContent = solarStatus(position);
+    $("out-az").textContent = Math.round(position.azimuth_deg) + "°";
+    $("out-el").textContent = position.elevation_deg.toFixed(1) + "°";
+    $("sl-el").value = Math.max(4, Math.min(85, position.elevation_deg));
+  }
+}
+
+function solarStatus(position) {
+  const location = Number.isFinite(position.latitude) && Number.isFinite(position.longitude)
+    ? " Local " + position.latitude.toFixed(3) + "°, " + position.longitude.toFixed(3) + "°." : "";
+  const summary = position.is_above_horizon
+    ? "Azimute " + position.azimuth_deg.toFixed(1) + "°, altura "
+      + position.elevation_deg.toFixed(1) + "°. Posição aplicada ao relevo." + location
+    : "Sol abaixo do horizonte. Luz direta e sombras solares desligadas; luz do céu mantida." + location;
+  return position.ambiguous_local_time
+    ? summary + " Horário repetido: aplicada a primeira ocorrência ("
+      + formatOffset(position.utc_offset_minutes) + ")." : summary;
+}
+
+function formatOffset(minutes) {
+  const sign = minutes < 0 ? "−" : "+";
+  const absolute = Math.abs(minutes);
+  return "UTC" + sign + String(Math.floor(absolute / 60)).padStart(2, "0")
+    + ":" + String(absolute % 60).padStart(2, "0");
+}
+
 function bindSlider(id, outId, fmt, setter) {
   $(id).addEventListener("input", (e) => {
     const v = Number(e.target.value);
@@ -192,9 +307,50 @@ function bindSlider(id, outId, fmt, setter) {
 
 function bindControls() {
   bindSources();
+  bindVectors();
+  bindCartography();
   bindTerrain();
   bindStyle();
+  bindSolar();
   bindClouds();
+}
+
+function bindSolar() {
+  const calculate = () => {
+    state.solar.enabled = $("chk-solar-enabled").checked;
+    state.solar.local_date = $("solar-date").value || null;
+    state.solar.local_time = $("solar-time").value || null;
+    state.solar.timezone = $("solar-timezone").value.trim();
+    state.solar.latitude = $("solar-latitude").value === "" ? null : Number($("solar-latitude").value);
+    state.solar.longitude = $("solar-longitude").value === "" ? null : Number($("solar-longitude").value);
+    state.solarPosition = null;
+    syncSolarUI();
+    schedulePreview(15);
+  };
+  $("chk-solar-enabled").onchange = calculate;
+  $("solar-calculate").onclick = () => {
+    $("chk-solar-enabled").checked = true;
+    calculate();
+  };
+  document.addEventListener("toporender:solar-position", syncSolarUI);
+}
+
+function bindCartography() {
+  const toggles = [["cart-contours", "contours_enabled"], ["cart-scale", "scale_bar_enabled"],
+    ["cart-north", "north_arrow_enabled"], ["cart-grid", "grid_enabled"], ["cart-labels", "labels_enabled"]];
+  for (const [id, key] of toggles) {
+    $(id).onchange = (event) => { state.cartography[key] = event.target.checked; schedulePreview(20); };
+  }
+  const numeric = [["cart-contour-interval", "contour_interval_m"], ["cart-grid-interval", "grid_interval"],
+    ["cart-line-width", "line_width"]];
+  for (const [id, key] of numeric) {
+    $(id).onchange = (event) => { state.cartography[key] = Number(event.target.value); schedulePreview(20); };
+  }
+  const text = [["cart-scale-anchor", "scale_anchor"], ["cart-north-anchor", "north_anchor"],
+    ["cart-grid-crs", "grid_crs"], ["cart-line-color", "line_color"]];
+  for (const [id, key] of text) {
+    $(id).onchange = (event) => { state.cartography[key] = event.target.value; schedulePreview(20); };
+  }
 }
 
 function bindSources() {
@@ -210,10 +366,14 @@ function bindSources() {
 
   $("preview-res").onchange = (e) => { state.previewRes = Number(e.target.value); schedulePreview(10); };
   $("download-btn").onclick = runHighResDownload;
+  bindVectors();
 
   // Source buttons
   $("src-demo").onclick = () => {
-    state.dem = { source: "demo", path: null, bbox: null, label: "Demo Alpino" };
+    state.dem = { source: "demo", path: null, bbox: null, label: "Demo Alpino", elevation_range_m: null };
+    clearElevationRange();
+    state.tileEstimate = null;
+    $("download-btn").disabled = false;
     $("dem-status").textContent = "Terreno demonstrativo de alta definição (erosão fluvial)";
     setActiveSourceBtn("src-demo");
     document.querySelectorAll(".place-btn").forEach((b) => b.classList.remove("is-active"));
@@ -226,15 +386,47 @@ function bindSources() {
     if (f) uploadDemFile(f);
     e.target.value = "";
   };
-  $("src-bbox").onclick = () => setActiveSourceBtn("src-bbox");
+  $("src-bbox").onclick = () => {
+    setActiveSourceBtn("src-bbox");
+    openTerrariumMap();
+  };
   $("apply-bbox").onclick = () => {
     const w = Number($("bbox-w").value), s = Number($("bbox-s").value);
     const e = Number($("bbox-e").value), n = Number($("bbox-n").value);
-    if (!(w < e && s < n)) { showToast("Coordenadas inválidas (Oeste < Leste e Sul < Norte)", true); return; }
-    state.dem = { source: "terrarium", path: null, bbox: [w, s, e, n], label: "Área customizada" };
+    if (!(w >= -180 && e <= 180 && s >= -85 && n <= 85 && w < e && s < n)) {
+      showToast("Coordenadas inválidas (Oeste < Leste e Sul < Norte)", true); return;
+    }
+    if (state.tileEstimate?.downloadable !== true) {
+      showToast("Aguarde uma estimativa válida ou reduza a área", true); return;
+    }
+    state.dem = { source: "terrarium", path: null, bbox: [w, s, e, n], label: "Área customizada", elevation_range_m: null };
+    clearElevationRange();
     $("dem-status").textContent = `Terrarium: [${w.toFixed(2)}, ${s.toFixed(2)}, ${e.toFixed(2)}, ${n.toFixed(2)}]`;
     state.fittedOnce = false;
     schedulePreview(10);
+  };
+  initTerrariumMap();
+}
+
+function bindVectors() {
+  $("vector-upload-btn").onclick = () => $("vector-file-input").click();
+  $("vector-file-input").onchange = (event) => {
+    const file = event.target.files?.[0];
+    if (file) uploadVectorFile(file);
+    event.target.value = "";
+  };
+  $("vector-enabled").onchange = (event) => {
+    state.vector.enabled = event.target.checked;
+    schedulePreview(20);
+  };
+  $("vector-clip").onchange = (event) => {
+    state.vector.clip = event.target.checked;
+    schedulePreview(20);
+  };
+  $("vector-clear-btn").onclick = () => {
+    state.vector = {path: null, enabled: false, clip: false, name: ""};
+    syncVectorControls();
+    schedulePreview(20);
   };
 }
 
@@ -293,7 +485,14 @@ function bindStyle() {
   bindSlider("sl-ov-sat", "out-ov-sat", (v) => `${v}%`, (v) => { state.style.overlay_saturation = v / 100; });
 
   // Style
-  $("sel-palette").onchange = (e) => { state.style.palette = e.target.value; schedulePreview(15); };
+  $("sel-palette").onchange = (e) => {
+    const previous = state.style.palette;
+    if (e.target.value === "custom" && !state.style.custom_palette.length)
+      state.style.custom_palette = defaultCustomPalette(previous);
+    state.style.palette = e.target.value;
+    refreshPaletteEditor();
+    schedulePreview(15);
+  };
   $("sel-tonemap").onchange = (e) => { state.style.tonemap = e.target.value; schedulePreview(15); };
   $("chk-water").onchange = (e) => { state.style.water_enabled = e.target.checked; schedulePreview(15); };
   bindSlider("sl-snow", "out-snow", (v) => `${v}%`, (v) => { state.style.snow = v / 100; });

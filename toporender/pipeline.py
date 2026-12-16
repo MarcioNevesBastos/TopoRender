@@ -4,13 +4,16 @@ from __future__ import annotations
 
 import math
 import time
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, replace
+from datetime import datetime
 from pathlib import Path
 from typing import Any, Dict, Optional, Tuple
 
 import numpy as np
+from rasterio.warp import transform
 
 from .clouds import apply_clouds
+from .cartography import composite_rgba_overlay, make_cartographic_overlay
 from .config import RenderSpec, hash_payload
 from .dem import DemGrid, generate_demo_dem, load_dem, load_overlay_rgb
 from .lighting import (
@@ -25,7 +28,11 @@ from .lighting import (
     warmup_lighting,
 )
 from .memory import Cache, budgets
-from .shade import encode_image, save_image, shade_terrain, warmup_shader
+from .shade import (ImageEncodingOptions, ShadeTerrainInput, encode_image, save_image,
+                    shade_terrain, tonemap_to_bgra, warmup_shader)
+from .spatial import SpatialReference, crop_reference
+from .solar import SolarPosition, solar_position
+from .vectors import vector_mask, vector_outline
 
 # Quality presets -> (sun_slices, sky_pairs, bounce_pairs, sky_div)
 _QUALITY_MAP: Dict[str, Tuple[int, int, int, int]] = {
@@ -33,6 +40,27 @@ _QUALITY_MAP: Dict[str, Tuple[int, int, int, int]] = {
     "high":  (3, 6, 4, 2),
     "ultra": (5, 10, 6, 1),
 }
+
+
+def resolve_solar_light(spec: RenderSpec, spatial_ref: Optional[SpatialReference]):
+    """Return effective solar lighting without mutating stored manual controls."""
+    if not spec.solar.enabled:
+        return spec.light, None, None
+    location = spec.solar.latitude, spec.solar.longitude
+    if location[0] is None:
+        if spatial_ref is None:
+            raise ValueError("DEM sem CRS: informe latitude e longitude para calcular o Sol")
+        x, y = spatial_ref.transform @ (spatial_ref.width / 2, spatial_ref.height / 2)
+        longitudes, latitudes = transform(spatial_ref.crs, "EPSG:4326", [x], [y])
+        location = latitudes[0], longitudes[0]
+    local_time = datetime.strptime(
+        f"{spec.solar.local_date} {spec.solar.local_time}", "%Y-%m-%d %H:%M"
+    )
+    position = solar_position(*location, local_time, spec.solar.timezone)
+    light = replace(spec.light, azimuth=position.azimuth_deg, elevation=position.elevation_deg)
+    if not position.is_above_horizon:
+        light = replace(light, sun_intensity=0.0, cast_shadows=False)
+    return light, position, location
 
 
 @dataclass
@@ -47,6 +75,10 @@ class RenderResult:
     timings_ms: Dict[str, float]
     cache_hits: list[str]
     total_ms: float
+    georeferenced: bool = False
+    elevation_range_m: Optional[Tuple[float, float]] = None
+    solar_position: Optional[SolarPosition] = None
+    solar_location: Optional[Tuple[float, float]] = None
 
 
 class RenderEngine:
@@ -98,6 +130,10 @@ class RenderEngine:
         run.clouds()
         return run.encode(save_to, fmt, fast_compress)
 
+    def render_geotiff(self, spec: RenderSpec, save_to: str | Path) -> RenderResult:
+        """Render a GeoTIFF with the source CRS, transform and validity mask."""
+        return self.render(spec, save_to=save_to, fmt="geotiff")
+
 
 class _Pass:
     def __init__(self, engine, spec, use_cache):
@@ -107,6 +143,8 @@ class _Pass:
         self.timings = {}
         self.hits = []
         self.start = time.perf_counter()
+        self.solar_position = None
+        self.solar_location = None
 
     def terrain(self):
         self.engine.checkpoint(0)
@@ -133,8 +171,30 @@ class _Pass:
             )
             if use_cache:
                 self.engine.cache.put(dem_key, grid)
+        vector_sig = self.engine._file_sig(spec.vector.path)
+        if spec.vector.clip:
+            grid = self._clip_grid(grid)
+        light, self.solar_position, self.solar_location = resolve_solar_light(spec, grid.spatial_ref)
+        self.spec = replace(spec, light=light)
+        render_key = hash_payload({"dem": dem_key, "vector": vector_sig,
+                                   "clip": spec.vector.clip})
+        elevations = grid.elev[grid.valid]
+        if not elevations.size:
+            raise ValueError("O DEM não contém altitudes válidas")
+        self.elevation_range_m = (float(np.min(elevations)), float(np.max(elevations)))
         timings["dem"] = round((time.perf_counter() - t0) * 1000.0, 2)
-        self.grid, self.dem_key = grid, dem_key
+        self.grid, self.dem_key = grid, render_key
+
+    def _clip_grid(self, grid):
+        if grid.spatial_ref is None:
+            raise ValueError("Recorte vetorial requer um DEM com CRS e transformação válidos")
+        mask = vector_mask(self.spec.vector.path, grid.spatial_ref)
+        if not (mask & grid.source_valid).any():
+            raise ValueError("O polígono não tem interseção com o terreno")
+        mask &= grid.valid
+        source_valid = grid.source_valid.copy()
+        source_valid &= mask
+        return replace(grid, valid=mask, source_valid=source_valid)
 
     def geometry(self):
         self.engine.checkpoint(1)
@@ -217,6 +277,9 @@ class _Pass:
     def shade(self):
         self.engine.checkpoint(3)
         spec, use_cache = self.spec, self.use_cache
+        shade_floor = spec.floor
+        if self.solar_position and not self.solar_position.is_above_horizon:
+            shade_floor = replace(shade_floor, sun_glint=0.0)
         timings, hits = self.timings, self.hits
         geom, grid = self.geom, self.grid
         sun_key, sun_data = self.sun_key, self.sun_data
@@ -228,7 +291,7 @@ class _Pass:
             "sun": sun_key,
             "light": asdict(spec.light),
             "style": asdict(spec.style),
-            "floor": asdict(spec.floor),
+            "floor": asdict(shade_floor),
             "ov_sig": ov_sig,
         })
         hdr_entry = self.engine.cache.get(hdr_key) if use_cache else None
@@ -238,22 +301,22 @@ class _Pass:
         else:
             ov_rgb, ov_alpha = self._overlay(ov_sig, (core_h, core_w))
 
-            base_hdr, is_sea_mask = shade_terrain(
-                grid.elev[r0:r1, c0:c1],
-                geom["normals"][r0:r1, c0:c1],
-                sun_data["sun_vis_core"],
-                geom["sky_gtao"][r0:r1, c0:c1],
-                sun_data["bounce_core"],
-                geom["micro_ao"][r0:r1, c0:c1],
-                geom["water"][r0:r1, c0:c1],
-                grid.valid[r0:r1, c0:c1],
-                grid.lat,
-                spec.light,
-                spec.style,
-                spec.floor,
+            base_hdr, is_sea_mask = shade_terrain(ShadeTerrainInput(
+                elev=grid.elev[r0:r1, c0:c1],
+                normals=geom["normals"][r0:r1, c0:c1],
+                sun_visibility=sun_data["sun_vis_core"],
+                sky=geom["sky_gtao"][r0:r1, c0:c1],
+                bounce=sun_data["bounce_core"],
+                micro_ao=geom["micro_ao"][r0:r1, c0:c1],
+                water=geom["water"][r0:r1, c0:c1],
+                valid=grid.valid[r0:r1, c0:c1],
+                latitude=grid.lat,
+                light=spec.light,
+                style=spec.style,
+                floor=shade_floor,
                 overlay_rgb=ov_rgb,
                 overlay_alpha=ov_alpha,
-            )
+            ))
             if use_cache:
                 self.engine.cache.put(hdr_key, (base_hdr, is_sea_mask))
         timings["shade"] = round((time.perf_counter() - t0) * 1000.0, 2)
@@ -269,11 +332,14 @@ class _Pass:
         t0 = time.perf_counter()
         cloud_alpha: Optional[np.ndarray] = None
         if spec.clouds.type != "none" or spec.clouds.paint:
+            cloud_config = spec.clouds
+            if self.solar_position and not self.solar_position.is_above_horizon:
+                cloud_config = replace(cloud_config, shadow=0.0)
             final_hdr, cloud_alpha = apply_clouds(
                 base_hdr,
                 grid.elev[r0:r1, c0:c1],
                 grid.mpp,
-                spec.clouds,
+                cloud_config,
                 spec.light.azimuth,
                 spec.light.elevation,
                 land_mask=(~is_sea_mask),
@@ -283,7 +349,53 @@ class _Pass:
         timings["clouds"] = round((time.perf_counter() - t0) * 1000.0, 2)
         self.final_hdr, self.cloud_alpha = final_hdr, cloud_alpha
         self.shape = grid.core_shape
+        self.spatial_ref = crop_reference(grid.spatial_ref, r0, c0, *grid.core_shape) if grid.spatial_ref else None
+        self.source_valid = np.ascontiguousarray(grid.source_valid[r0:r1, c0:c1])
+        self.vector_outline = self._vector_outline(grid, r0, c0, r1, c1)
+        self.cartography_overlay = self._cartography_overlay(grid, r0, c0, r1, c1)
         del self.grid, self.base_hdr
+
+    def _vector_outline(self, grid, r0, c0, r1, c1):
+        if not self.spec.vector.enabled:
+            return None
+        if grid.spatial_ref is None:
+            raise ValueError("Contorno vetorial requer um DEM com CRS e transformação válidos")
+        reference = crop_reference(grid.spatial_ref, r0, c0, r1 - r0, c1 - c0)
+        vector_mask(self.spec.vector.path, reference)
+        return vector_outline(self.spec.vector.path, reference)
+
+    def _cartography_overlay(self, grid, r0, c0, r1, c1):
+        config = self.spec.cartography
+        if not any((config.contours_enabled, config.scale_bar_enabled, config.north_arrow_enabled,
+                    config.grid_enabled)):
+            return None
+        if self.spatial_ref is None:
+            raise ValueError("Elementos cartográficos requerem um DEM com CRS e transformação válidos")
+        return make_cartographic_overlay(grid.elev[r0:r1, c0:c1], grid.valid[r0:r1, c0:c1],
+                                         self.spatial_ref, config)
+
+    def _write_geotiff(self, path, hdr, alpha, overlay):
+        if self.spatial_ref is None:
+            raise ValueError("GeoTIFF requer um DEM com CRS e transformação válidos")
+        import rasterio
+        from rasterio.enums import ColorInterp
+
+        pixels = tonemap_to_bgra(hdr, self.spec.style.tonemap, self.spec.render.bit_depth, alpha)
+        if overlay is not None:
+            pixels = composite_rgba_overlay(pixels, overlay)
+        rgb = np.ascontiguousarray(pixels[:, :, 2::-1])
+        channels = rgb if alpha is None else np.concatenate((rgb, pixels[:, :, 3:4]), axis=2)
+        profile = dict(driver="GTiff", width=self.shape[1], height=self.shape[0],
+                       count=channels.shape[2], dtype=channels.dtype, crs=self.spatial_ref.crs,
+                       transform=self.spatial_ref.transform, compress="deflate", photometric="RGB")
+        with rasterio.Env(GDAL_TIFF_INTERNAL_MASK=True):
+            with rasterio.open(path, "w", **profile) as dataset:
+                dataset.write(np.moveaxis(channels, 2, 0))
+                dataset.write_mask(self.source_valid.astype(np.uint8) * np.uint8(255))
+                dataset.colorinterp = ((ColorInterp.red, ColorInterp.green, ColorInterp.blue, ColorInterp.alpha)
+                                       if alpha is not None else
+                                       (ColorInterp.red, ColorInterp.green, ColorInterp.blue))
+        return Path(path)
 
     def encode(self, save_to, fmt, fast_compress):
         self.engine.checkpoint(5)
@@ -291,6 +403,9 @@ class _Pass:
         timings, hits = self.timings, self.hits
         core_h, core_w = self.shape
         final_hdr, cloud_alpha = self.final_hdr, self.cloud_alpha
+        if self.vector_outline is not None:
+            final_hdr = final_hdr.copy()
+            final_hdr[self.vector_outline] = (0.96, 0.28, 0.01)
         is_sea_mask = self.is_sea_mask
         t_start = self.start
         t0 = time.perf_counter()
@@ -303,25 +418,18 @@ class _Pass:
         out_path: Optional[Path] = None
         img_bytes: Optional[bytes] = None
         if save_to is not None:
-            out_path = save_image(
-                save_to,
-                final_hdr,
-                tonemap=spec.style.tonemap,
-                bit_depth=spec.render.bit_depth,
-                dpi=spec.render.dpi,
-                alpha=alpha_out,
-            )
+            if fmt == "geotiff":
+                out_path = self._write_geotiff(save_to, final_hdr, alpha_out, self.cartography_overlay)
+            else:
+                out_path = save_image(save_to, final_hdr, ImageEncodingOptions(
+                    tonemap=spec.style.tonemap, bit_depth=spec.render.bit_depth,
+                    dpi=spec.render.dpi, alpha=alpha_out, overlay_rgba=self.cartography_overlay))
         else:
             eff_fmt = "png" if alpha_out is not None else fmt
-            img_bytes = encode_image(
-                final_hdr,
-                tonemap=spec.style.tonemap,
-                bit_depth=spec.render.bit_depth,
-                dpi=spec.render.dpi,
-                fmt=eff_fmt,
-                fast_compress=fast_compress,
-                alpha=alpha_out,
-            )
+            img_bytes = encode_image(final_hdr, ImageEncodingOptions(
+                tonemap=spec.style.tonemap, bit_depth=spec.render.bit_depth,
+                dpi=spec.render.dpi, fmt=eff_fmt, fast_compress=fast_compress,
+                alpha=alpha_out, overlay_rgba=self.cartography_overlay))
         timings["encode"] = round((time.perf_counter() - t0) * 1000.0, 2)
 
         total_ms = round((time.perf_counter() - t_start) * 1000.0, 2)
@@ -334,6 +442,10 @@ class _Pass:
             timings_ms=timings,
             cache_hits=hits,
             total_ms=total_ms,
+            georeferenced=self.spatial_ref is not None,
+            elevation_range_m=self.elevation_range_m,
+            solar_position=self.solar_position,
+            solar_location=self.solar_location,
         )
 
 

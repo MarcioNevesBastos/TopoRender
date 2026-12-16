@@ -1,6 +1,7 @@
 import { $, state, showToast, buildSpec } from "./state.js";
 import { applyTransform, fitViewport, keepFrame } from "./viewport.js";
 import { record } from "./history.js";
+import { formatAltitudeRange } from "./altitude.js";
 
 const client = crypto.randomUUID();
 let generation = 0;
@@ -10,6 +11,60 @@ let lastUrl;
 let active;
 let exporting;
 let pendingFrame;
+let georeferenced = false;
+let exportControlsBound = false;
+
+function updateExportControls() {
+  const format = $("export-format");
+  const geoOption = $("export-geotiff");
+  geoOption.disabled = !georeferenced;
+  if (!georeferenced && format.value === "geotiff") format.value = "png";
+  $("export-format-hint").textContent = georeferenced
+    ? "Este DEM tem CRS e transformação válidos."
+    : "GeoTIFF requer um DEM georreferenciado.";
+  $("download-btn").textContent = format.value === "geotiff"
+    ? "Baixar GeoTIFF Alta Res."
+    : "Baixar PNG Alta Res.";
+}
+
+function updateElevationRange(response) {
+  const lower = Number(response.headers.get("X-Elevation-Min-M"));
+  const upper = Number(response.headers.get("X-Elevation-Max-M"));
+  if (!Number.isFinite(lower) || !Number.isFinite(upper) || lower >= upper) return;
+  state.dem.elevation_range_m = [lower, upper];
+  $("palette-range").textContent = `Faixa do DEM: ${formatAltitudeRange([lower, upper])} m`;
+  $("palette-custom").disabled = false;
+  document.dispatchEvent(new Event("toporender:elevation-range"));
+}
+
+function updateSolarPosition(response) {
+  const azimuth = Number(response.headers.get("X-Solar-Azimuth"));
+  const elevation = Number(response.headers.get("X-Solar-Elevation"));
+  state.solarPosition = Number.isFinite(azimuth) && Number.isFinite(elevation) ? {
+    azimuth_deg: azimuth,
+    elevation_deg: elevation,
+    is_above_horizon: response.headers.get("X-Solar-Above-Horizon") === "true",
+    ambiguous_local_time: response.headers.get("X-Solar-Ambiguous") === "true",
+    utc_offset_minutes: Number(response.headers.get("X-Solar-Offset-Minutes")),
+    latitude: Number(response.headers.get("X-Solar-Latitude")),
+    longitude: Number(response.headers.get("X-Solar-Longitude")),
+  } : null;
+  document.dispatchEvent(new Event("toporender:solar-position"));
+}
+
+export function updatePaletteRangeFromError(message) {
+  const numeric = "-?(?:\\d+(?:\\.\\d*)?|\\.\\d+)(?:e[+-]?\\d+)?";
+  const match = String(message).match(new RegExp(
+    `Faixa do DEM:\\s*(${numeric})\\s+até\\s*(${numeric})\\s+m`, "i"));
+  if (!match) return false;
+  const range = match.slice(1).map(Number);
+  if (range[0] >= range[1]) return false;
+  state.dem.elevation_range_m = range;
+  $("palette-range").textContent = `Faixa do DEM: ${formatAltitudeRange(range)} m`;
+  $("palette-custom").disabled = false;
+  document.dispatchEvent(new Event("toporender:elevation-range"));
+  return true;
+}
 
 export function setPendingFrame(frame) {
   pendingFrame = frame;
@@ -76,8 +131,16 @@ export function schedulePreview(delay = 35) {
 }
 
 async function display(response, job) {
+  if (!exportControlsBound) {
+    $("export-format").addEventListener("change", updateExportControls);
+    exportControlsBound = true;
+  }
+  georeferenced = response.headers.get("X-Georeferenced") === "true";
+  updateExportControls();
   const blob = await response.blob();
   if (active !== job) return;
+  updateElevationRange(response);
+  updateSolarPosition(response);
   const url = URL.createObjectURL(blob);
   const image = new Image();
   image.src = url;
@@ -122,16 +185,19 @@ async function download(response, job) {
   link.href = data.url;
   link.download = data.filename;
   link.click();
-  showToast("PNG " + data.width + "×" + data.height + " pronto em " + data.total_ms + " ms");
+  const label = data.format === "geotiff" ? "GeoTIFF" : "PNG";
+  showToast(label + " " + data.width + "×" + data.height + " pronto em " + data.total_ms + " ms");
 }
 
 function request(job, output, size) {
   const quality = output ? (size >= 4096 ? "high" : "ultra") : (size >= 1536 ? "high" : "fast");
+  const body = buildSpec(size, quality, output ? Number($("export-bits").value) : 8);
+  body.output_format = output ? ($("export-format").value || "png") : "png";
   return fetch(output ? "/api/render" : "/api/preview", {
     method: "POST",
     headers: {"Content-Type": "application/json", "X-Job": job.id, "X-Client": client},
     signal: job.controller.signal,
-    body: JSON.stringify(buildSpec(size, quality, output ? Number($("export-bits").value) : 8)),
+    body: JSON.stringify(body),
   });
 }
 
@@ -149,7 +215,15 @@ async function run(output, size) {
     if (!response.ok) throw new Error((await response.json()).error);
     await (output ? download : display)(response, job);
   } catch (err) {
-    if (!job.controller.signal.aborted) showToast(err.message, true);
+    if (!job.controller.signal.aborted) {
+      updatePaletteRangeFromError(err.message);
+      $("palette-error").textContent = err.message;
+      if (state.solar.enabled && /solar|fuso|horário|latitude|longitude|coordenadas/i.test(err.message)) {
+        $("solar-status").textContent = err.message;
+        $("solar-status").classList.add("is-error");
+      }
+      showToast(err.message, true);
+    }
   } finally {
     clearInterval(timer);
     finish(job);
@@ -158,11 +232,15 @@ async function run(output, size) {
 
 export async function runHighResDownload() {
   const btn = $("download-btn");
+  if (state.dem.source === "terrarium" && state.tileEstimate?.downloadable !== true) {
+    showToast("Aguarde uma estimativa válida ou reduza a área", true);
+    return;
+  }
   btn.disabled = true;
   try {
     await run(true, Number($("export-res").value));
   } finally {
-    btn.disabled = false;
+    btn.disabled = state.dem.source === "terrarium" && state.tileEstimate?.downloadable !== true;
   }
 }
 

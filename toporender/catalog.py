@@ -262,6 +262,8 @@ PLACES: List[Dict[str, Any]] = [
 # Spec Parser & Validator
 # ---------------------------------------------------------------------------
 
+CUSTOM_PALETTE_ID = "custom"
+
 def catalog_payload() -> Dict[str, Any]:
     """UI catalog returned by GET /api/catalog."""
     return {
@@ -270,7 +272,7 @@ def catalog_payload() -> Dict[str, Any]:
         "palettes": [
             {"id": pid, "name": pid.replace("_", " ").title(), "stops": stops}
             for pid, stops in PALETTES.items()
-        ],
+        ] + [{"id": CUSTOM_PALETTE_ID, "name": "Personalizada", "stops": []}],
         "places": PLACES,
         "aspect_ratios": [
             {"id": "free", "name": "Livre (DEM)"},

@@ -4,14 +4,17 @@ from __future__ import annotations
 
 import hashlib
 import json
+import math
 import os
 import re
 from dataclasses import asdict, dataclass, field
+from datetime import date, time
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from . import VERSION
-from .catalog import PALETTES, PALETTE_WATER, PLACES, PRESETS, catalog_payload
+from .catalog import CUSTOM_PALETTE_ID, PALETTES, PALETTE_WATER, PLACES, PRESETS, catalog_payload
 
 APP_HOME = Path(os.environ.get("TOPORENDER_HOME") or (Path.home() / ".toporender"))
 
@@ -118,6 +121,7 @@ class LightConfig:
 @dataclass(frozen=True)
 class StyleConfig:
     palette: str = "clay_cycles"
+    custom_palette: Tuple[Tuple[float, str], ...] = ()
     overlay_path: Optional[str] = None
     overlay_opacity: float = 0.92      # 0..1 when draping a map/image over DEM
     overlay_saturation: float = 1.0
@@ -154,6 +158,39 @@ class RenderConfig:
 
 
 @dataclass(frozen=True)
+class VectorConfig:
+    path: Optional[str] = None
+    enabled: bool = False
+    clip: bool = False
+
+
+@dataclass(frozen=True)
+class CartographyConfig:
+    contours_enabled: bool = False
+    contour_interval_m: float = 50.0
+    scale_bar_enabled: bool = False
+    scale_anchor: str = "bottom-left"
+    north_arrow_enabled: bool = False
+    north_anchor: str = "top-right"
+    grid_enabled: bool = False
+    grid_interval: float = 1.0
+    grid_crs: str = "EPSG:4326"
+    labels_enabled: bool = False
+    line_color: str = "#FFFBF4"
+    line_width: float = 1.5
+
+
+@dataclass(frozen=True)
+class SolarConfig:
+    enabled: bool = False
+    latitude: Optional[float] = None
+    longitude: Optional[float] = None
+    local_date: Optional[str] = None
+    local_time: Optional[str] = None
+    timezone: str = "UTC"
+
+
+@dataclass(frozen=True)
 class RenderSpec:
     preset: str = "clay_cycles"
     dem: DemConfig = field(default_factory=DemConfig)
@@ -163,6 +200,9 @@ class RenderSpec:
     style: StyleConfig = field(default_factory=StyleConfig)
     clouds: CloudConfig = field(default_factory=CloudConfig)
     render: RenderConfig = field(default_factory=RenderConfig)
+    vector: VectorConfig = field(default_factory=VectorConfig)
+    cartography: CartographyConfig = field(default_factory=CartographyConfig)
+    solar: SolarConfig = field(default_factory=SolarConfig)
 
     def to_dict(self) -> Dict[str, Any]:
         return asdict(self)
@@ -192,6 +232,9 @@ def parse_spec(raw: Optional[Dict[str, Any]] = None) -> RenderSpec:
     style = _parse_style(data, pdef)
     clouds = _parse_clouds(data)
     render = _parse_render(data)
+    vector = _parse_vector(data)
+    cartography = _parse_cartography(data)
+    solar = _parse_solar(data)
 
     return RenderSpec(
         preset=preset_id,
@@ -202,7 +245,156 @@ def parse_spec(raw: Optional[Dict[str, Any]] = None) -> RenderSpec:
         style=style,
         clouds=clouds,
         render=render,
+        vector=vector,
+        cartography=cartography,
+        solar=solar,
     )
+
+
+def _parse_solar(data):
+    values = data.get("solar", {})
+    if values is None:
+        values = {}
+    if not isinstance(values, dict):
+        raise ValueError("Configuração solar inválida")
+    enabled = values.get("enabled", False)
+    if not isinstance(enabled, bool):
+        raise ValueError("O modo solar deve ser booleano")
+    timezone_name = str(values.get("timezone", "UTC"))
+    try:
+        ZoneInfo(timezone_name)
+    except (ZoneInfoNotFoundError, ValueError, TypeError) as exc:
+        raise ValueError(f"Fuso IANA inválido: {timezone_name!r}") from exc
+    latitude = _optional_coordinate(values.get("latitude"), -90, 90, "Latitude")
+    longitude = _optional_coordinate(values.get("longitude"), -180, 180, "Longitude")
+    if (latitude is None) != (longitude is None):
+        raise ValueError("Informe latitude e longitude juntas")
+    local_date = _solar_date(values.get("local_date"))
+    local_time = _solar_time(values.get("local_time"))
+    if enabled and (local_date is None or local_time is None):
+        raise ValueError("Informe data e hora local para ativar o cálculo solar")
+    return SolarConfig(enabled, latitude, longitude, local_date, local_time, timezone_name)
+
+
+def _optional_coordinate(value, lower, upper, label):
+    if value is None or value == "":
+        return None
+    if isinstance(value, bool):
+        raise ValueError(f"{label} inválida")
+    try:
+        coordinate = float(value)
+    except (TypeError, ValueError) as exc:
+        raise ValueError(f"{label} inválida") from exc
+    if not math.isfinite(coordinate) or not lower <= coordinate <= upper:
+        raise ValueError(f"{label} deve estar entre {lower} e {upper} graus")
+    return coordinate
+
+
+def _solar_date(value):
+    if value is None or value == "":
+        return None
+    try:
+        if not re.fullmatch(r"\d{4}-\d{2}-\d{2}", str(value)):
+            raise ValueError
+        return date.fromisoformat(value).isoformat()
+    except (TypeError, ValueError) as exc:
+        raise ValueError("Data solar inválida; use AAAA-MM-DD") from exc
+
+
+def _solar_time(value):
+    if value is None or value == "":
+        return None
+    try:
+        if not re.fullmatch(r"\d{2}:\d{2}", str(value)):
+            raise ValueError
+        return time.fromisoformat(value).strftime("%H:%M")
+    except (TypeError, ValueError) as exc:
+        raise ValueError("Hora solar inválida; use HH:MM") from exc
+
+
+def _parse_vector(data):
+    values = data.get("vector")
+    if values is None:
+        values = {}
+    if not isinstance(values, dict):
+        raise ValueError("Configuração de vetor inválida")
+    path = str(values["path"]) if values.get("path") else None
+    enabled, clip = values.get("enabled", False), values.get("clip", False)
+    if not isinstance(enabled, bool) or not isinstance(clip, bool):
+        raise ValueError("As opções do vetor devem ser booleanas")
+    if (enabled or clip) and not path:
+        raise ValueError("Informe um arquivo vetorial antes de ativar o vetor")
+    return VectorConfig(path=path, enabled=enabled, clip=clip)
+
+
+def _parse_cartography(data):
+    values = data.get("cartography", {})
+    if values is None:
+        values = {}
+    if not isinstance(values, dict):
+        raise ValueError("Configuração cartográfica inválida")
+    _validate_cartography_flags(values)
+    scale_anchor, north_anchor = _cartography_anchors(values)
+    line_color = str(values.get("line_color", "#FFFBF4"))
+    parse_hex_rgb(line_color)
+    grid_crs = _cartography_crs(values)
+    contour_interval, grid_interval, line_width = _cartography_measurements(values)
+    return CartographyConfig(
+        contours_enabled=values.get("contours_enabled", False),
+        contour_interval_m=contour_interval,
+        scale_bar_enabled=values.get("scale_bar_enabled", False),
+        scale_anchor=scale_anchor,
+        north_arrow_enabled=values.get("north_arrow_enabled", False),
+        north_anchor=north_anchor,
+        grid_enabled=values.get("grid_enabled", False),
+        grid_interval=grid_interval,
+        grid_crs=grid_crs,
+        labels_enabled=values.get("labels_enabled", False),
+        line_color=line_color,
+        line_width=line_width,
+    )
+
+
+def _validate_cartography_flags(values):
+    flags = ("contours_enabled", "scale_bar_enabled", "north_arrow_enabled", "grid_enabled", "labels_enabled")
+    for name in flags:
+        if name in values and not isinstance(values[name], bool):
+            raise ValueError("As opções cartográficas devem ser booleanas")
+
+
+def _cartography_anchors(values):
+    anchors = {"top-left", "top-right", "bottom-left", "bottom-right"}
+    scale_anchor = str(values.get("scale_anchor", "bottom-left"))
+    north_anchor = str(values.get("north_anchor", "top-right"))
+    if scale_anchor not in anchors or north_anchor not in anchors:
+        raise ValueError("Posição cartográfica inválida")
+
+    return scale_anchor, north_anchor
+
+
+def _cartography_crs(values):
+    from rasterio.crs import CRS
+    from rasterio.errors import CRSError
+
+    grid_crs = str(values.get("grid_crs", "EPSG:4326"))
+    try:
+        return CRS.from_user_input(grid_crs).to_string()
+    except (CRSError, TypeError, ValueError) as exc:
+        raise ValueError("Sistema de coordenadas da grade inválido") from exc
+
+
+def _cartography_measurements(values):
+    numeric_names = ("contour_interval_m", "grid_interval", "line_width")
+    if any(isinstance(values.get(name), bool) for name in numeric_names):
+        raise ValueError("Os intervalos e a espessura devem ser numéricos")
+    contour_interval = float(values.get("contour_interval_m", 50.0))
+    grid_interval = float(values.get("grid_interval", 1.0))
+    if not 0.1 <= contour_interval <= 100000.0 or not 0.000001 <= grid_interval <= 10000000.0:
+        raise ValueError("Intervalo cartográfico fora do limite")
+    line_width = float(values.get("line_width", 1.5))
+    if not 0.5 <= line_width <= 12.0:
+        raise ValueError("Espessura cartográfica fora do limite")
+    return contour_interval, grid_interval, line_width
 
 
 def _parse_dem(data):
@@ -299,8 +491,11 @@ def _parse_light(data, pdef):
 def _parse_style(data, pdef):
     s_d = _merge_section(pdef.get("style", {}), data.get("style"))
     palette = str(s_d.get("palette", "clay_cycles"))
-    if palette not in PALETTES:
+    if palette not in PALETTES and palette != CUSTOM_PALETTE_ID:
         palette = "clay_cycles"
+    custom_palette = _parse_custom_palette(s_d.get("custom_palette", ()))
+    if palette == CUSTOM_PALETTE_ID and not custom_palette:
+        raise ValueError("Paleta personalizada exige ao menos duas paradas")
     tonemap = str(s_d.get("tonemap", "agx")).lower()
     if tonemap not in ("agx", "aces", "linear"):
         tonemap = "agx"
@@ -311,6 +506,7 @@ def _parse_style(data, pdef):
 
     style = StyleConfig(
         palette=palette,
+        custom_palette=custom_palette,
         overlay_path=str(s_d["overlay_path"]) if s_d.get("overlay_path") else None,
         overlay_opacity=clamp(s_d.get("overlay_opacity", 0.92), 0.0, 1.0),
         overlay_saturation=clamp(s_d.get("overlay_saturation", 1.0), 0.0, 2.0),
@@ -322,6 +518,36 @@ def _parse_style(data, pdef):
         tonemap=tonemap,
     )
     return style
+
+
+def _parse_custom_palette(raw):
+    if raw is None or raw == () or raw == []:
+        return ()
+    if not isinstance(raw, (list, tuple)) or not 2 <= len(raw) <= 32:
+        raise ValueError("Paleta personalizada exige de 2 a 32 paradas")
+    stops = [_parse_custom_palette_stop(item) for item in raw]
+    _validate_palette_order(stops)
+    return tuple(stops)
+
+
+def _parse_custom_palette_stop(item):
+    if not isinstance(item, (list, tuple)) or len(item) != 2:
+        raise ValueError("Paleta personalizada inválida")
+    try:
+        altitude = float(item[0])
+        color = str(item[1])
+        if isinstance(item[0], bool) or not math.isfinite(altitude):
+            raise ValueError("Altitude da paleta deve ser finita")
+        parse_hex_rgb(color)
+    except (TypeError, ValueError) as exc:
+        raise ValueError("Paleta personalizada contém altitude ou cor inválida") from exc
+    return altitude, color
+
+
+def _validate_palette_order(stops):
+    for previous, current in zip(stops, stops[1:]):
+        if current[0] <= previous[0]:
+            raise ValueError("Altitudes da paleta devem ser únicas e crescentes")
 
 
 def _parse_clouds(data):

@@ -25,7 +25,10 @@ dependencies = [
     "opencv-python-headless>=4.8",
     "Pillow>=10.0",
     "rasterio>=1.3",
+    "shapely>=2.2",
+    "pyshp>=3.2",
     "requests>=2.31",
+    "tzdata>=2025.2",
 ]
 
 [project.optional-dependencies]

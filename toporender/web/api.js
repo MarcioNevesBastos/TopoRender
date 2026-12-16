@@ -1,7 +1,7 @@
 import { $, showToast } from "./state.js";
 
-async function uploadRawFile(file) {
-  const resp = await fetch("/api/upload", {
+async function uploadRawFile(file, endpoint = "/api/upload") {
+  const resp = await fetch(endpoint, {
     method: "POST",
     headers: { "X-Filename": encodeURIComponent(file.name) },
     body: file,

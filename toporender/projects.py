@@ -10,10 +10,10 @@ from datetime import datetime, timezone
 from pathlib import Path
 from PIL import Image
 
-from . import VERSION, storage
+from . import VERSION, storage, vectors
 from .config import parse_spec
 
-FORMAT_VERSION = 1
+FORMAT_VERSION = 2
 MAX_PROJECT_BYTES = 1024 ** 3
 MAX_MANIFEST_BYTES = 4 * 1024 ** 2
 MAX_UPLOAD_BYTES = storage.MAX_UPLOAD_BYTES
@@ -43,8 +43,11 @@ def _asset(spec, field, name, files):
     if not value:
         return
     path = Path(value)
-    if path.parent != storage.APP_HOME / "uploads" or path.is_symlink() or not path.is_file():
+    if (path.parent != storage.APP_HOME / "uploads" or path.is_symlink() or not path.is_file()
+            or field == "vector" and path.suffix.lower() != ".geojson"):
         raise ValueError("O projeto usa um recurso que não está disponível no Studio")
+    if field == "vector" and path.stat().st_size > vectors.MAX_VECTOR_EXPANDED_BYTES:
+        raise ValueError("Vetor excede 100 MiB")
     arcname = f"assets/{name}{path.suffix.lower()}"
     files[arcname] = path.read_bytes()
     spec[field][key] = arcname
@@ -71,6 +74,7 @@ def create(name, raw_spec, thumbnail=b"", ui=None):
     files = {}
     _asset(spec, "dem", "terrain", files)
     _asset(spec, "style", "overlay", files)
+    _asset(spec, "vector", "vector", files)
     _validate_thumbnail(thumbnail)
     manifest = json.dumps({"format": FORMAT_VERSION, "app": VERSION, "name": _safe_name(name),
                            "saved_at": datetime.now(timezone.utc).isoformat(), "spec": spec,
@@ -120,7 +124,7 @@ def _read_archive(stream, length):
 
 def _validate_archive_entries(entries):
     names = {entry.filename for entry in entries}
-    if len(entries) > 4 or len(names) != len(entries):
+    if len(entries) > 5 or len(names) != len(entries):
         raise ValueError("Estrutura de projeto inválida")
     total = 0
     for entry in entries:
@@ -140,6 +144,8 @@ def _validate_archive_entry(entry):
         raise ValueError("Projeto criptografado não é aceito")
     if entry.file_size > MAX_UPLOAD_BYTES + MAX_MANIFEST_BYTES:
         raise ValueError("Conteúdo do projeto excede o limite")
+    if entry.filename == "assets/vector.geojson" and entry.file_size > vectors.MAX_VECTOR_EXPANDED_BYTES:
+        raise ValueError("Vetor do projeto excede 100 MiB")
     if entry.file_size > 1024 ** 2 and entry.file_size / max(entry.compress_size, 1) > 100:
         raise ValueError("Taxa de compressão do projeto é excessiva")
 
@@ -164,17 +170,25 @@ def _restore_asset(archive, manifest, key, filename):
     if value != filename or value not in archive.namelist():
         raise ValueError("Recurso ausente ou não referenciado no projeto")
     data = archive.read(value)
-    info = storage.upload(io.BytesIO(data), Path(value).name, len(data))
-    manifest["spec"][key][attr] = info["path"]
+    if key == "vector":
+        info = vectors.import_vector(io.BytesIO(data), len(data), "vector.geojson")
+        path = info.path
+    else:
+        info = storage.upload(io.BytesIO(data), Path(value).name, len(data))
+        path = info["path"]
+    manifest["spec"][key][attr] = path
 
 
 def load(stream, length, filename):
     archive, manifest, entries = _read_archive(stream, length)
-    if manifest.get("format") != FORMAT_VERSION or not isinstance(manifest.get("spec"), dict):
+    version = manifest.get("format")
+    if version not in (1, FORMAT_VERSION) or not isinstance(manifest.get("spec"), dict):
         raise ValueError("Versão de projeto não suportada")
     allowed = {"manifest.json", "thumbnail.jpg", "assets/terrain.tif", "assets/terrain.tiff",
                "assets/terrain.png", "assets/overlay.tif", "assets/overlay.tiff", "assets/overlay.png",
                "assets/overlay.jpg", "assets/overlay.jpeg", "assets/overlay.webp"}
+    if version == FORMAT_VERSION:
+        allowed.add("assets/vector.geojson")
     if entries - allowed:
         raise ValueError("O projeto contém arquivos inesperados")
     thumbnail = archive.read("thumbnail.jpg") if "thumbnail.jpg" in entries else b""
@@ -188,7 +202,7 @@ def load(stream, length, filename):
 def _load_assets(archive, manifest):
     created = []
     try:
-        for key in ("dem", "style"):
+        for key in ("dem", "style", "vector"):
             attr = "overlay_path" if key == "style" else "path"
             value = manifest["spec"].get(key, {}).get(attr)
             if value:
@@ -251,10 +265,19 @@ def _recent_item(path):
 
 
 def _recent_assets_available(manifest, names):
-    if manifest.get("format") != FORMAT_VERSION or not isinstance(manifest.get("spec"), dict):
+    version = manifest.get("format")
+    if version not in (1, FORMAT_VERSION) or not isinstance(manifest.get("spec"), dict):
         return False
     spec = manifest["spec"]
-    for section, key in (("dem", "path"), ("style", "overlay_path")):
+    if not _assets_present(spec, names, (("dem", "path"), ("style", "overlay_path"))):
+        return False
+    if version == FORMAT_VERSION and not _assets_present(spec, names, (("vector", "path"),)):
+        return False
+    return True
+
+
+def _assets_present(spec, names, fields):
+    for section, key in fields:
         config = spec.get(section, {})
         if not isinstance(config, dict) or config.get(key) and config[key] not in names:
             return False

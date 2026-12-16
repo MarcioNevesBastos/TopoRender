@@ -128,6 +128,39 @@ memória disponível. Para 8K, use o perfil avançado em uma máquina com RAM su
   próxima versão; a imagem de referência permanece independente dos novos
   previews e acompanha o zoom e o deslocamento.
 
+### Mapas e cartografia
+
+- O seletor de área usa tiles de elevação **AWS Terrarium**. Arraste no mapa ou
+  edite longitude e latitude para estimar zoom, quantidade de tiles e espaço em
+  cache antes de baixar. Áreas acima de 1024 tiles são bloqueadas. Tiles já
+  baixados ficam no volume Docker e podem ser reutilizados. Se a fonte estiver
+  indisponível, a cena atual é preservada.
+- A exportação **GeoTIFF** fica disponível para terrenos com CRS e transformação
+  espacial válidos, normalmente provenientes de um DEM GeoTIFF. Ela preserva
+  georreferenciamento e máscara nodata. Imagens sem referência espacial podem
+  ser exportadas como PNG, mas não como GeoTIFF.
+- Importe limites em **GeoJSON com CRS declarado** ou **Shapefile compactado em
+  ZIP** com `.shp`, `.shx`, `.dbf` e `.prj` (`.cpg` é opcional). São aceitos
+  polígonos e multipolígonos válidos; o Studio reprojeta as feições e permite
+  exibir seus contornos ou recortar o terreno. Projetos `.toporender` versão 2
+  carregam esses vetores junto com a cena; a versão 1 continua sendo aceita.
+- No Inspetor, configure curvas de nível em metros, escala gráfica, seta do
+  norte verdadeiro, grade de coordenadas e rótulos. Esses elementos acompanham
+  o terreno no preview PNG e na imagem RGB do GeoTIFF, sem alterar sua máscara.
+- A paleta **Personalizada** usa de 2 a 32 paradas, cada uma com altitude em
+  metros e cor hexadecimal sRGB. Os valores devem ficar dentro da faixa válida
+  do terreno renderizado e são salvos no projeto.
+- O cálculo solar usa os controles nativos de data e hora do navegador, um fuso
+  IANA e coordenadas geográficas. Para um DEM georreferenciado, o Studio sugere
+  o centro do terreno; sem CRS, informe latitude e longitude. Horários locais
+  repetidos pelo horário de verão usam a primeira ocorrência, e horários
+  inexistentes ou fusos inválidos são rejeitados. A posição segue o algoritmo
+  aproximado de [NOAA](https://www.gml.noaa.gov/grad/solcalc/solareqns.PDF). Se
+  o Sol estiver abaixo do horizonte, a luz direta e suas sombras são desligadas,
+  mantendo a iluminação do céu. Desativar o cálculo restaura os ajustes manuais.
+  As dependências de runtime em `requirements.txt` e `pyproject.toml` incluem
+  `tzdata` para disponibilizar os fusos IANA usados pelo Python no Windows.
+
 ### Medir desempenho
 
 ```bash
