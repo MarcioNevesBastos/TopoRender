@@ -9,7 +9,7 @@ function element() {
   const classes = new Set();
   return {
     clientWidth: 800, clientHeight: 600, naturalWidth:384, naturalHeight:300,
-    style: {setProperty(k,v){this[k]=v;}}, dataset: {}, children: [],
+    style: {setProperty(k,v){this[k]=v;}}, dataset: {}, lastChild: {}, children: [],
     classList: {add(name) {classes.add(name);}, remove(name) {classes.delete(name);},
       toggle(name, force) {if (force ?? !classes.has(name)) classes.add(name); else classes.delete(name);},
       contains(name){return classes.has(name);}},
@@ -39,7 +39,7 @@ groups[1].textContent = "Paleta terreno";
 for (const group of groups) group.className = "group";
 globalThis.document = {
   getElementById: id => { if (!ids.has(id)) ids.set(id, element()); return ids.get(id); },
-  querySelectorAll: selector => selector === ".sidebar .group" ? groups
+  querySelectorAll: selector => selector === ".sidebar-body .group" ? groups
     : selector === ".tab-pane" ? tabPanes : created.filter(node => selector === "[data-favorite-id]"
       ? node.dataset.favoriteId : node.className?.split(" ").includes(selector.slice(1))),
   querySelector: selector => created.find(node => selector.includes(node.dataset?.id)) || null,
@@ -183,6 +183,16 @@ test("test_viewport", t => {
   $("zoom-100").click();
   view.onwheel(event);
   $("zoom-fit").click();
+  const originalZoom = state.zoom;
+  $("viewport").clientHeight = 200;
+  window.onresize();
+  assert.ok(state.zoom < originalZoom);
+  $("zoom-in").click();
+  const manualZoom = state.zoom;
+  $("viewport").clientHeight = 600;
+  window.onresize();
+  assert.equal(state.zoom, manualZoom);
+  $("zoom-fit").click();
   for (const id of ["sun-compass","viewport"]) {
     $(id).onpointerdown(event);
     $(id).onpointermove(event);
@@ -236,6 +246,20 @@ test("test_history_and_recovery", async t => {
 
 test("test_projects_search_favorites_and_panels", async t => {
   t.mock.timers.enable({apis:["setTimeout","setInterval"]});
+  $("move-map").click();
+  $("paint-map").click();
+  assert.equal(state.brushMode,"add");
+  $("move-map").click();
+  assert.equal(state.brushMode,"off");
+  $("erase-map").click();
+  assert.equal(state.brushMode,"erase");
+  $("move-map").click();
+  $("nav-open").click();
+  globalThis.prompt = () => "Cópia";
+  $("nav-copy").click();
+  await flush();
+  assert.equal($("project-name").value,"Cópia");
+  delete globalThis.prompt;
   $("project-name").value = "Mapa de teste";
   await $("project-save").onclick();
   assert.match($("toast").textContent,/salvo/);
@@ -260,8 +284,8 @@ test("test_projects_search_favorites_and_panels", async t => {
   assert.match($("toast").textContent,/indisponível/);
   failRecentDownload = false;
   $("settings-search").oninput({target:{value:"sombra"}});
-  assert.equal(groups[0].hidden,false);
-  assert.equal(groups[1].hidden,true);
+  assert.equal(groups[0].classList.contains("filtered"),false);
+  assert.equal(groups[1].classList.contains("filtered"),true);
   $("settings-search").oninput({target:{value:"inexistente"}});
   assert.equal($("search-empty").hidden,false);
   const {toggleFavorite} = await import("../web/settings.js");
@@ -284,6 +308,17 @@ test("test_projects_search_favorites_and_panels", async t => {
   inspectorSeparator.onpointermove({clientX:110,pointerId:2});
   inspectorSeparator.onpointerup();
   inspectorSeparator.onkeydown({key:"ArrowLeft",preventDefault(){}});
+  const tab = element();
+  tab.className = "tab";
+  tab.dataset.tab = "terrain";
+  created.push(tab);
+  window.matchMedia = () => ({matches:true});
+  $("pane-terrain").scrollIntoView = () => {};
+  const settings = await import("../web/settings.js");
+  settings.initSettings(catalog);
+  tab.click();
+  assert.equal($("pane-terrain").open,true);
+  assert.ok(layout.classList.contains("show-inspector"));
   $("panel-toggle").click();
   $("inspector-toggle").click();
   $("fullscreen").click();
@@ -292,6 +327,7 @@ test("test_projects_search_favorites_and_panels", async t => {
   $("compare-pin").click();
   await flush();
   assert.equal($("compare-before").hidden,false);
+  assert.equal($("compare-before").style.transform,$("stage-img").style.transform);
   $("zoom-in").click();
   assert.equal($("compare-before").style.transform,$("stage-img").style.transform);
   $("compare-slider").value = "20";

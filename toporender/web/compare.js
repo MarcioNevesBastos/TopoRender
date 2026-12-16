@@ -18,10 +18,11 @@ function clearReference() {
   if (referenceUrl) URL.revokeObjectURL(referenceUrl);
   referenceUrl = null;
   $("compare-before").hidden = true;
+  $("compare-before").classList.remove("compare-hidden");
   $("compare-labels").hidden = true;
   $("compare-slider-wrap").hidden = true;
   $("compare-slider").value = "50";
-  $("compare-pin").textContent = "Fixar antes";
+  $("compare-pin").lastChild.textContent = "Fixar antes";
 }
 
 async function toggleReference() {
@@ -30,12 +31,13 @@ async function toggleReference() {
     referenceUrl = await captureCurrent();
     const image = $("compare-before");
     image.src = referenceUrl;
+    image.style.transform = $("stage-img").style.transform;
     image.style.width = state.imgW + "px";
     image.style.height = state.imgH + "px";
     image.hidden = false;
     $("compare-labels").hidden = false;
     $("compare-slider-wrap").hidden = false;
-    $("compare-pin").textContent = "Remover referência";
+    $("compare-pin").lastChild.textContent = "Remover";
     updateSplit();
   } catch (error) {
     showToast(error.message, true);
@@ -44,6 +46,7 @@ async function toggleReference() {
 
 function updateSplit() {
   const split = Number($("compare-slider").value);
+  $("compare-slider-wrap").style.setProperty("--split", split + "%");
   $("viewport").style.setProperty("--compare-split", split + "%");
 }
 

@@ -1,5 +1,5 @@
 import { $, state, showToast, buildSpec } from "./state.js";
-import { applyTransform, fitViewport } from "./viewport.js";
+import { applyTransform, fitViewport, keepFrame } from "./viewport.js";
 import { record } from "./history.js";
 
 const client = crypto.randomUUID();
@@ -91,10 +91,11 @@ async function display(response, job) {
     $("compare-before").style.height = state.imgH + "px";
     $("stage-img").src = url;
     if (pendingFrame) {
+      keepFrame();
       ({zoom: state.zoom, panX: state.panX, panY: state.panY} = pendingFrame);
       pendingFrame = null;
       applyTransform();
-    } else if (!state.fittedOnce) fitViewport();
+    } else if (!state.fittedOnce) fitViewport(state.dem.source === "demo");
     else {
       state.zoom *= previousWidth / state.imgW;
       applyTransform();

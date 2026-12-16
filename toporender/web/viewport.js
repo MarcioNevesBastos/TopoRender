@@ -13,11 +13,21 @@ function applyTransform() {
   $("status-zoom").textContent = `Zoom ${Math.round(state.zoom * 100)}%`;
 }
 
-function fitViewport() {
+let autoFit = null;
+
+export function keepFrame() {
+  autoFit = null;
+}
+
+function fitViewport(fill = false) {
+  autoFit = fill;
   const vp = $("viewport");
   if (!state.imgW || !state.imgH) return;
-  const pad = 28;
-  const s = Math.min((vp.clientWidth - pad * 2) / state.imgW, (vp.clientHeight - pad * 2) / state.imgH, 1.5);
+  const pad = 4;
+  const width = (vp.clientWidth - pad * 2) / state.imgW;
+  const height = (vp.clientHeight - pad * 2) / state.imgH;
+  const fit = Math.min(width, height);
+  const s = Math.min(10, fill ? Math.min(fit * 1.2, Math.max(width, height)) : fit);
   state.zoom = Math.max(0.1, s);
   state.panX = (vp.clientWidth - state.imgW * state.zoom) * 0.5;
   state.panY = (vp.clientHeight - state.imgH * state.zoom) * 0.5;
@@ -25,6 +35,7 @@ function fitViewport() {
 }
 
 function zoomAt(factor, cx, cy) {
+  keepFrame();
   const next = Math.max(0.15, Math.min(10.0, state.zoom * factor));
   const ratio = next / state.zoom;
   state.panX = cx - (cx - state.panX) * ratio;
@@ -45,15 +56,20 @@ function initViewport(schedulePreview, uploadDemFile) {
 
   $("zoom-in").onclick = () => zoomAt(1.3, vp.clientWidth / 2, vp.clientHeight / 2);
   $("zoom-out").onclick = () => zoomAt(1 / 1.3, vp.clientWidth / 2, vp.clientHeight / 2);
-  $("zoom-fit").onclick = fitViewport;
+  $("zoom-fit").onclick = () => fitViewport();
   $("zoom-100").onclick = () => {
+    keepFrame();
     state.zoom = 1.0;
     state.panX = (vp.clientWidth - state.imgW) * 0.5;
     state.panY = (vp.clientHeight - state.imgH) * 0.5;
     applyTransform();
   };
 
-  window.addEventListener("resize", () => { if (state.imgW) applyTransform(); });
+  const resize = () => {
+    if (autoFit !== null) fitViewport(autoFit);
+  };
+  if (window.ResizeObserver) new ResizeObserver(resize).observe(vp);
+  else window.addEventListener("resize", resize);
 
   const stage = $("stage");
   stage.addEventListener("dragover", (e) => { e.preventDefault(); $("drop-hint").hidden = false; });
@@ -97,6 +113,7 @@ function bindPointer(vp, schedulePreview) {
       addPaintPoint(e.clientX, e.clientY);
       return;
     }
+    keepFrame();
     dragging = true;
     sx = e.clientX; sy = e.clientY;
     ox = state.panX; oy = state.panY;

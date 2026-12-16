@@ -58,21 +58,23 @@ function updateStars() {
 function filterGroups(query) {
   const normalized = query.trim().toLocaleLowerCase("pt-BR");
   let visible = false;
-  document.querySelectorAll(".sidebar .group").forEach((group) => {
+  document.querySelectorAll(".sidebar-body .group").forEach((group) => {
     const match = !normalized || group.textContent.toLocaleLowerCase("pt-BR").includes(normalized);
-    group.hidden = !match;
+    group.classList.toggle("filtered", !match);
+    if (normalized && match) group.open = true;
     visible ||= match;
   });
   $("search-empty").hidden = visible;
   document.querySelectorAll(".tab-pane").forEach((pane) => {
-    pane.classList.toggle("search-active", Boolean(normalized));
+    if (normalized) pane.open = true;
   });
 }
 
 function resizePanel(separator, property, min, max) {
   const layout = $("panel-resize").parentElement;
   let start;
-  const width = () => Number(localStorage.getItem(property) || (property === "--tools-width" ? 332 : 280));
+  const defaultWidth = property === "--tools-width" ? 218 : 344;
+  const width = () => Number(localStorage.getItem(property)) || defaultWidth;
   const update = (value) => {
     const next = Math.min(max, Math.max(min, value));
     layout.style.setProperty(property, next + "px");
@@ -110,16 +112,47 @@ async function runtimeStatus() {
   } catch { /* The Studio remains usable if the status poll fails. */ }
 }
 
+function bindNavigation() {
+  if (window.matchMedia?.("(max-width: 620px)").matches) $("layout").classList.add("tools-collapsed");
+  $("nav-open").onclick = () => $("project-open").click();
+  $("nav-save").onclick = () => $("project-save").click();
+  $("nav-copy").onclick = () => {
+    const name = prompt("Salvar como", $("project-name").value);
+    if (!name?.trim()) return;
+    $("project-name").value = name.trim().slice(0, 80);
+    $("project-save").click();
+  };
+  $("move-map").onclick = () => {
+    if (state.brushMode !== "off") $("brush-" + state.brushMode).click();
+  };
+  $("paint-map").onclick = () => $("brush-add").click();
+  $("erase-map").onclick = () => $("brush-erase").click();
+  document.querySelectorAll(".tab").forEach(tab => {
+    tab.addEventListener("click", () => {
+      $("layout").classList.remove("inspector-collapsed");
+      if (window.matchMedia("(max-width: 900px)").matches) $("layout").classList.add("show-inspector");
+      if (window.matchMedia("(max-width: 620px)").matches) $("layout").classList.add("tools-collapsed");
+      const pane = $("pane-" + tab.dataset.tab);
+      pane.open = true;
+      pane.scrollIntoView({block: "start"});
+    });
+  });
+}
+
 export function initSettings(data) {
+  bindNavigation();
   catalog = data;
   $("settings-search").oninput = (event) => filterGroups(event.target.value);
   $("panel-toggle").onclick = () => $("layout").classList.toggle("tools-collapsed");
-  $("inspector-toggle").onclick = () => $("layout").classList.toggle("inspector-collapsed");
+  $("inspector-toggle").onclick = () => {
+    const compact = window.matchMedia?.("(max-width: 900px)")?.matches;
+    $("layout").classList.toggle(compact ? "show-inspector" : "inspector-collapsed");
+  };
   $("fullscreen").onclick = () => document.fullscreenElement
     ? document.exitFullscreen() : document.documentElement.requestFullscreen();
   $("favorite-palette").onclick = () => toggleFavorite("palettes", state.style.palette);
   $("sel-palette").addEventListener("change", updateStars);
-  resizePanel($("panel-resize"), "--tools-width", 240, 520);
+  resizePanel($("panel-resize"), "--tools-width", 175, 520);
   resizePanel($("inspector-resize"), "--inspector-width", 220, 420);
   renderFavorites();
   updateStars();

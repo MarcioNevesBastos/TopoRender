@@ -8,10 +8,25 @@
   <link rel="stylesheet" href="/styles.css">
 </head>
 <body>
+  <svg width="0" height="0" style="position:absolute" aria-hidden="true"><defs><path id="ico-mount" d="M1 20 9 6l5 8 3-5 6 11Z"/>
+<path id="ico-folder" d="M2 19V4h8l2 3h9v4M2 19l3-9h18l-3 9Z"/>
+<path id="ico-save" d="M3 3h15l3 3v15H3ZM7 3v6h9V3M7 21v-8h10v8"/>
+<path id="ico-undo" d="M8 4 2 10l6 6M3 10h12a5 5 0 0 1 0 10H9"/>
+<path id="ico-redo" d="M16 4l6 6-6 6M21 10H9a5 5 0 0 0 0 10h6"/>
+<path id="ico-clock" d="M12 2a10 10 0 1 0 .01 0M12 6v7l5 3"/>
+<path id="ico-layers" d="M1 8l11-6 11 6-11 6ZM1 12l11 6 11-6M1 16l11 6 11-6"/>
+<path id="ico-sun" d="M12 6a6 6 0 1 0 .01 0M12 1v2m0 18v2M1 12h2m18 0h2M4 4l2 2m12 12 2 2M4 20l2-2M18 6l2-2"/>
+<path id="ico-cloud" d="M6 19a5 5 0 0 1-1-10 7 7 0 0 1 14 2 4 4 0 0 1 0 8Z"/>
+<path id="ico-brush" d="M8 14 19 2l3 3-11 12ZM8 14c-6-1-3 6-7 7 5 1 10 0 10-4"/>
+<path id="ico-erase" d="M2 15 14 3l8 8-10 10H8ZM7 10l9 7"/>
+<path id="ico-select" d="M5 2v19l5-6 4 7 3-2-4-7h8Z"/>
+<path id="ico-search" d="M10 2a8 8 0 1 0 .01 0M16 16l6 6"/>
+<path id="ico-file" d="M5 2h9l5 5v15H5ZM14 2v6h5"/>
+</defs></svg>
   <header class="topbar">
     <div class="brand">
       <svg class="brand-icon" viewBox="0 0 32 32" aria-hidden="true">
-        <path d="M3 26 13 7l6 10 4-6 6 15z" fill="currentColor"/>
+        <path d="M1 23 11 11l11 12H1m14-8 5-6 11 15" fill="none" stroke="currentColor" stroke-width="1.7"/>
       </svg>
       <div>
         <strong>TopoRender</strong>
@@ -20,12 +35,12 @@
     </div>
 
     <div class="project-actions" aria-label="Projeto">
-      <input id="project-name" aria-label="Nome do projeto" value="Projeto sem título" maxlength="80">
+      <label class="filename"><svg class="glyph" aria-hidden="true" viewBox="0 0 24 24"><use href="#ico-file"/></svg><input id="project-name" aria-label="Nome do projeto" value="Meu Projeto" maxlength="80"><span>.toporender</span></label>
       <input id="project-file" type="file" accept=".toporender" hidden>
-      <button type="button" class="btn btn-ghost" id="project-open">Abrir</button>
-      <button type="button" class="btn btn-secondary" id="project-save">Salvar</button>
-      <button type="button" class="btn btn-ghost" id="undo" title="Desfazer (Ctrl+Z)" disabled>Desfazer</button>
-      <button type="button" class="btn btn-ghost" id="redo" title="Refazer (Ctrl+Y)" disabled>Refazer</button>
+      <button type="button" class="btn btn-ghost" id="project-open"><svg class="glyph" aria-hidden="true" viewBox="0 0 24 24"><use href="#ico-folder"/></svg>Abrir</button>
+      <button type="button" class="btn btn-secondary" id="project-save"><svg class="glyph" aria-hidden="true" viewBox="0 0 24 24"><use href="#ico-save"/></svg>Salvar</button>
+      <button type="button" class="btn btn-ghost" id="undo" title="Desfazer (Ctrl+Z)" disabled><svg class="glyph" aria-hidden="true" viewBox="0 0 24 24"><use href="#ico-undo"/></svg>Desfazer</button>
+      <button type="button" class="btn btn-ghost" id="redo" title="Refazer (Ctrl+Y)" disabled><svg class="glyph" aria-hidden="true" viewBox="0 0 24 24"><use href="#ico-redo"/></svg>Refazer</button>
     </div>
 
     <div class="perf-pill" id="perf-pill" title="Tempo da última renderização">
@@ -33,7 +48,7 @@
       <span id="perf-text">Pronto</span>
     </div>
 
-    <div class="topbar-actions">
+    <details class="export"><summary>Exportar PNG ⌄</summary><div class="topbar-actions">
       <label class="select-inline">
         <span>Preview</span>
         <select id="preview-res">
@@ -60,66 +75,91 @@
       <button type="button" class="btn btn-primary" id="download-btn">
         Baixar PNG Alta Res.
       </button>
-      <button type="button" class="btn btn-ghost" id="fullscreen" title="Alternar tela cheia">Tela cheia</button>
-    </div>
+    </div></details>
+    <button type="button" class="btn btn-ghost" id="fullscreen" title="Alternar tela cheia" aria-label="Tela cheia">⛶</button>
   </header>
 
   <section class="recovery-banner" id="recovery" hidden aria-live="polite">
-    <span id="recovery-note">Há uma sessão recuperável salva automaticamente.</span>
+    <svg class="glyph" aria-hidden="true" viewBox="0 0 24 24"><use href="#ico-clock"/></svg><span id="recovery-note">Há uma sessão recuperável salva automaticamente.</span>
     <button class="btn btn-secondary" id="recover">Recuperar</button>
     <button class="btn btn-ghost" id="dismiss-recovery">Descartar</button>
   </section>
 
   <div class="layout" id="layout">
     <aside class="sidebar">
-      <div class="sidebar-heading"><strong>Ferramentas</strong>
-        <button type="button" class="btn btn-ghost" id="panel-toggle" title="Recolher painel">Recolher</button>
+      <div class="sidebar-heading"><strong>Projetos</strong>
+        <button type="button" class="btn btn-ghost" id="panel-toggle" aria-label="Alternar ferramentas" title="Alternar ferramentas">‹</button>
       </div>
+      <section class="inspector-section">
+        <details class="recent-menu">
+          <summary id="recent-toggle"><svg class="glyph" aria-hidden="true" viewBox="0 0 24 24"><use href="#ico-clock"/></svg>Recentes</summary>
+          <div id="recent-projects"></div>
+          <p class="hint" id="recent-empty" hidden>Projetos salvos neste Studio aparecem aqui.</p>
+        </details>
+      </section>
+      <button id="nav-open"><svg class="glyph" aria-hidden="true" viewBox="0 0 24 24"><use href="#ico-folder"/></svg>Abrir…</button>
+      <button id="nav-save"><svg class="glyph" aria-hidden="true" viewBox="0 0 24 24"><use href="#ico-save"/></svg>Salvar</button>
+      <button id="nav-copy"><svg class="glyph" aria-hidden="true" viewBox="0 0 24 24"><use href="#ico-file"/></svg>Salvar como…</button>
+      <h2>Ferramentas</h2>
       <nav class="tabs" role="tablist">
-        <button type="button" class="tab is-active" data-tab="terrain" role="tab">Terreno</button>
-        <button type="button" class="tab" data-tab="style" role="tab">Estilo</button>
-        <button type="button" class="tab" data-tab="light" role="tab">Luz</button>
-        <button type="button" class="tab" data-tab="clouds" role="tab">Nuvens</button>
+        <button type="button" class="tab is-active" data-tab="terrain" role="tab"><svg class="glyph" aria-hidden="true" viewBox="0 0 24 24"><use href="#ico-mount"/></svg>Terreno</button>
+        <button type="button" class="tab" data-tab="style" role="tab"><svg class="glyph" aria-hidden="true" viewBox="0 0 24 24"><use href="#ico-layers"/></svg>Estilo</button>
+        <button type="button" class="tab" data-tab="light" role="tab"><svg class="glyph" aria-hidden="true" viewBox="0 0 24 24"><use href="#ico-sun"/></svg>Luz</button>
+        <button type="button" class="tab" data-tab="clouds" role="tab"><svg class="glyph" aria-hidden="true" viewBox="0 0 24 24"><use href="#ico-cloud"/></svg>Nuvens</button>
       </nav>
 
+      <h2>Edição</h2>
+      <button id="move-map"><svg class="glyph" aria-hidden="true" viewBox="0 0 24 24"><use href="#ico-select"/></svg>Selecionar</button>
+      <button id="paint-map"><svg class="glyph" aria-hidden="true" viewBox="0 0 24 24"><use href="#ico-brush"/></svg>Pintar nuvens</button>
+      <button id="erase-map"><svg class="glyph" aria-hidden="true" viewBox="0 0 24 24"><use href="#ico-erase"/></svg>Apagar nuvens</button>
+      <button id="compare-pin"><svg class="glyph" aria-hidden="true" viewBox="0 0 24 24"><use href="#ico-layers"/></svg>Fixar antes</button>
+    </aside>
+
+    <div id="panel-resize" role="separator" tabindex="0" aria-orientation="vertical"
+      aria-label="Redimensionar painel de ferramentas" aria-valuemin="175" aria-valuemax="520" aria-valuenow="218"></div>
+
+    <main class="stage" id="stage">
+      <div class="drop-hint" id="drop-hint" hidden>
+        <div>
+          <strong>Solte um arquivo DEM (.tif / .png)</strong>
+          <span>Vista ortográfica de cima em resolução nativa</span>
+        </div>
+      </div>
+
+      <div class="viewport" id="viewport">
+        <img id="stage-img" class="stage-img" alt="Render de relevo ortográfico" draggable="false">
+        <div class="before-mask"><img id="compare-before" class="stage-img compare-before" alt="Referência anterior" draggable="false" hidden></div>
+        <div id="compare-labels" hidden><span>Antes</span><span>Depois</span></div>
+      </div>
+
+      <label id="compare-slider-wrap" hidden>
+        <input id="compare-slider" aria-label="Divisor antes e depois" type="range" min="0" max="100" value="50">
+      </label>
+      <div id="job" hidden>
+        <span id="job-status" role="status"></span>
+        <progress id="job-progress" max="100" aria-label="Progresso"></progress>
+        <button class="btn btn-ghost" id="cancel">Cancelar</button>
+      </div>
+      <div class="toast" id="toast" hidden></div>
+    </main>
+
+    <div id="inspector-resize" role="separator" tabindex="0" aria-orientation="vertical"
+      aria-label="Redimensionar inspetor" aria-valuemin="220" aria-valuemax="420" aria-valuenow="344"></div>
+    <aside class="inspector">
+      <div class="inspector-heading"><strong>Inspetor</strong>
+        <button type="button" class="btn btn-ghost" id="inspector-toggle" aria-label="Alternar inspetor" title="Alternar inspetor">›</button>
+      </div>
+      <label class="field search-field"><svg class="glyph" aria-hidden="true" viewBox="0 0 24 24"><use href="#ico-search"/></svg>
+        <input type="search" id="settings-search" aria-label="Pesquisar ajustes" placeholder="Pesquisar ajustes">
+      </label>
+      <p id="search-empty" class="hint" hidden>Nenhum ajuste encontrado.</p>
+      <section class="inspector-section">
+        <div class="section-title"><strong>⭐  Favoritos</strong><button class="btn btn-ghost" id="favorite-palette" type="button">☆ Paleta atual</button></div>
+        <div id="favorites-list"></div>
+      </section>
       <div class="sidebar-body">
         <!-- TAB 1: TERRENO -->
-        <section class="tab-pane is-active" id="pane-terrain">
-          <div class="group">
-            <h3>Fonte de Elevação (DEM)</h3>
-            <div class="btn-row">
-              <button type="button" class="btn btn-chip is-active" id="src-demo">Demo Alpino</button>
-              <button type="button" class="btn btn-chip" id="src-upload">Enviar DEM</button>
-              <button type="button" class="btn btn-chip" id="src-bbox">Coordenadas</button>
-            </div>
-            <input type="file" id="dem-file-input" accept=".tif,.tiff,.png" hidden>
-            <div class="status-note" id="dem-status">Terreno demonstrativo de alta definição (erosão fluvial)</div>
-
-            <div class="bbox-box" id="bbox-box" hidden>
-              <div class="grid-2">
-                <label class="field"><span>Oeste</span><input id="bbox-w" type="number" step="0.05" value="-44.90"></label>
-                <label class="field"><span>Norte</span><input id="bbox-n" type="number" step="0.05" value="-22.20"></label>
-                <label class="field"><span>Leste</span><input id="bbox-e" type="number" step="0.05" value="-44.50"></label>
-                <label class="field"><span>Sul</span><input id="bbox-s" type="number" step="0.05" value="-22.50"></label>
-              </div>
-              <button type="button" class="btn btn-secondary btn-full" id="apply-bbox">Carregar Área (Terrarium)</button>
-            </div>
-          </div>
-
-          <div class="group">
-            <h3>Enquadramento &amp; Tamanho do Chão / Mar</h3>
-            <label class="field">
-              <span>Proporção da imagem</span>
-              <select id="sel-aspect"></select>
-            </label>
-            <div class="slider-row">
-              <label for="sl-padding">Expansão do chão / mar</label>
-              <output id="out-padding">0%</output>
-            </div>
-            <input id="sl-padding" type="range" min="0" max="120" step="2" value="0">
-            <p class="hint">Bordas e buracos nodata do DEM são removidos automaticamente; aumente acima para expandir o mar ou chão ao redor no tamanho que quiser.</p>
-          </div>
-
+        <details open class="tab-pane is-active" id="pane-terrain"><summary><svg class="glyph" aria-hidden="true" viewBox="0 0 24 24"><use href="#ico-mount"/></svg>Terreno</summary>
           <div class="group">
             <h3>Geometria do Relevo</h3>
             <div class="slider-row">
@@ -152,21 +192,75 @@
             </label>
           </div>
 
-          <div class="group">
-            <h3>Lugares em Destaque</h3>
+          <details class="group"><summary>Fonte de Elevação (DEM)</summary>
+            <div class="btn-row">
+              <button type="button" class="btn btn-chip is-active" id="src-demo">Demo Alpino</button>
+              <button type="button" class="btn btn-chip" id="src-upload">Enviar DEM</button>
+              <button type="button" class="btn btn-chip" id="src-bbox">Coordenadas</button>
+            </div>
+            <input type="file" id="dem-file-input" accept=".tif,.tiff,.png" hidden>
+            <div class="status-note" id="dem-status">Terreno demonstrativo de alta definição (erosão fluvial)</div>
+
+            <div class="bbox-box" id="bbox-box" hidden>
+              <div class="grid-2">
+                <label class="field"><span>Oeste</span><input id="bbox-w" type="number" step="0.05" value="-44.90"></label>
+                <label class="field"><span>Norte</span><input id="bbox-n" type="number" step="0.05" value="-22.20"></label>
+                <label class="field"><span>Leste</span><input id="bbox-e" type="number" step="0.05" value="-44.50"></label>
+                <label class="field"><span>Sul</span><input id="bbox-s" type="number" step="0.05" value="-22.50"></label>
+              </div>
+              <button type="button" class="btn btn-secondary btn-full" id="apply-bbox">Carregar Área (Terrarium)</button>
+            </div>
+          </details>
+          <details class="group"><summary>Enquadramento &amp; Tamanho do Chão / Mar</summary>
+            <label class="field">
+              <span>Proporção da imagem</span>
+              <select id="sel-aspect"></select>
+            </label>
+            <div class="slider-row">
+              <label for="sl-padding">Expansão do chão / mar</label>
+              <output id="out-padding">0%</output>
+            </div>
+            <input id="sl-padding" type="range" min="0" max="120" step="2" value="0">
+            <p class="hint">Bordas e buracos nodata do DEM são removidos automaticamente; aumente acima para expandir o mar ou chão ao redor no tamanho que quiser.</p>
+          </details>
+          <details class="group"><summary>Lugares em Destaque</summary>
             <div class="place-list" id="place-list"></div>
-          </div>
-        </section>
+          </details>
+        </details>
 
         <!-- TAB 2: ESTILO -->
-        <section class="tab-pane" id="pane-style">
+        <details open class="tab-pane" id="pane-style"><summary><svg class="glyph" aria-hidden="true" viewBox="0 0 24 24"><use href="#ico-layers"/></svg>Estilo</summary>
           <div class="group">
-            <h3>Estilos (Presets Cycles)</h3>
-            <div class="preset-grid" id="preset-grid"></div>
-          </div>
+            <h3>Paleta &amp; Atmosfera</h3>
+            <label class="field">
+              <span>Paleta de elevação</span>
+              <select id="sel-palette"></select>
+            </label>
+            <label class="field">
+              <span>Tone Mapping</span>
+              <select id="sel-tonemap">
+                <option value="agx" selected>AgX Filmic (Blender 4)</option>
+                <option value="aces">ACES Filmic</option>
+                <option value="linear">Linear Suave</option>
+              </select>
+            </label>
 
-          <div class="group">
-            <h3>Chão &amp; Mar (Fundo / Nodata)</h3>
+            <div class="slider-row">
+              <label for="sl-snow">Neve nos cumes</label>
+              <output id="out-snow">0%</output>
+            </div>
+            <input id="sl-snow" type="range" min="0" max="100" step="2" value="0">
+
+            <div class="slider-row">
+              <label for="sl-aerial">Profundidade atmosférica</label>
+              <output id="out-aerial">6%</output>
+            </div>
+            <input id="sl-aerial" type="range" min="0" max="100" step="2" value="6">
+          </div>
+          <details class="group"><summary>Estilos (Presets Cycles)</summary>
+            <div class="preset-grid" id="preset-grid"></div>
+          </details>
+          <details class="group"><summary>Chão &amp; Mar (Fundo / Nodata)</summary>
             <div class="btn-row">
               <button type="button" class="btn btn-chip floor-mode-btn is-active" data-mode="solid">Chão Sólido</button>
               <button type="button" class="btn btn-chip floor-mode-btn" data-mode="ocean">Mar Realista</button>
@@ -232,10 +326,8 @@
               <output id="out-sea-level">0 m</output>
             </div>
             <input id="sl-sea-level" type="range" min="-100" max="2000" step="10" value="0">
-          </div>
-
-          <div class="group">
-            <h3>Mapa / Imagem sobre o Relevo</h3>
+          </details>
+          <details class="group"><summary>Mapa / Imagem sobre o Relevo</summary>
             <p class="hint">Aplique um mapa geológico, vintage ou foto de satélite alinhada ao DEM.</p>
             <div class="btn-row">
               <button type="button" class="btn btn-secondary" id="overlay-upload-btn">Carregar Imagem</button>
@@ -256,39 +348,11 @@
               </div>
               <input id="sl-ov-sat" type="range" min="0" max="180" step="5" value="100">
             </div>
-          </div>
-
-          <div class="group">
-            <h3>Paleta &amp; Atmosfera</h3>
-            <label class="field">
-              <span>Paleta de elevação</span>
-              <select id="sel-palette"></select>
-            </label>
-            <label class="field">
-              <span>Tone Mapping</span>
-              <select id="sel-tonemap">
-                <option value="agx" selected>AgX Filmic (Blender 4)</option>
-                <option value="aces">ACES Filmic</option>
-                <option value="linear">Linear Suave</option>
-              </select>
-            </label>
-
-            <div class="slider-row">
-              <label for="sl-snow">Neve nos cumes</label>
-              <output id="out-snow">0%</output>
-            </div>
-            <input id="sl-snow" type="range" min="0" max="100" step="2" value="0">
-
-            <div class="slider-row">
-              <label for="sl-aerial">Profundidade atmosférica</label>
-              <output id="out-aerial">6%</output>
-            </div>
-            <input id="sl-aerial" type="range" min="0" max="100" step="2" value="6">
-          </div>
-        </section>
+          </details>
+        </details>
 
         <!-- TAB 3: ILUMINAÇÃO -->
-        <section class="tab-pane" id="pane-light">
+        <details open class="tab-pane" id="pane-light"><summary><svg class="glyph" aria-hidden="true" viewBox="0 0 24 24"><use href="#ico-sun"/></svg>Luz</summary>
           <div class="group">
             <h3>Direção do Sol</h3>
             <div class="compass-wrap">
@@ -322,8 +386,7 @@
             </div>
           </div>
 
-          <div class="group">
-            <h3>Controle de Sombras</h3>
+          <details class="group"><summary>Controle de Sombras</summary>
             <label class="check">
               <input type="checkbox" id="chk-cast-shadows" checked>
               <span>Ativar sombras projetadas</span>
@@ -347,10 +410,8 @@
               </div>
               <input id="sl-sh-lift" type="range" min="0" max="60" step="2" value="0">
             </div>
-          </div>
-
-          <div class="group">
-            <h3>Iluminação Global (GI &amp; PBR)</h3>
+          </details>
+          <details class="group"><summary>Iluminação Global (GI &amp; PBR)</summary>
             <div class="slider-row">
               <label for="sl-sun-i">Intensidade do sol</label>
               <output id="out-sun-i">2.6</output>
@@ -397,11 +458,11 @@
               <label class="field"><span>Cor do sol</span><input type="color" id="col-sun" value="#fffbf4"></label>
               <label class="field"><span>Cor do céu</span><input type="color" id="col-sky" value="#e4ecfa"></label>
             </div>
-          </div>
-        </section>
+          </details>
+        </details>
 
         <!-- TAB 4: NUVENS -->
-        <section class="tab-pane" id="pane-clouds">
+        <details class="tab-pane" id="pane-clouds"><summary><svg class="glyph" aria-hidden="true" viewBox="0 0 24 24"><use href="#ico-cloud"/></svg>Nuvens</summary>
           <div class="group">
             <h3>Nuvens Volumétricas 2.5D</h3>
             <div class="cloud-type-grid" id="cloud-type-grid"></div>
@@ -462,8 +523,7 @@
             </button>
           </div>
 
-          <div class="group">
-            <h3>Pincel de Nuvens (relevo ou chão)</h3>
+          <details class="group"><summary>Pincel de Nuvens (relevo ou chão)</summary>
             <div class="btn-row">
               <button type="button" class="btn btn-chip" id="brush-add">Pintar</button>
               <button type="button" class="btn btn-chip" id="brush-erase">Apagar</button>
@@ -476,72 +536,9 @@
             </div>
             <input id="sl-brush-r" type="range" min="2" max="25" step="1" value="9">
             <p class="hint" id="brush-hint">Ative Pintar ou Apagar e arraste sobre qualquer parte da imagem.</p>
-          </div>
-        </section>
-      </div>
-    </aside>
-
-    <div id="panel-resize" role="separator" tabindex="0" aria-orientation="vertical"
-      aria-label="Redimensionar painel de ferramentas" aria-valuemin="240" aria-valuemax="520" aria-valuenow="332"></div>
-
-    <main class="stage" id="stage">
-      <div class="drop-hint" id="drop-hint" hidden>
-        <div>
-          <strong>Solte um arquivo DEM (.tif / .png)</strong>
-          <span>Vista ortográfica de cima em resolução nativa</span>
-        </div>
-      </div>
-
-      <div class="viewport" id="viewport">
-        <img id="stage-img" class="stage-img" alt="Render de relevo ortográfico" draggable="false">
-        <img id="compare-before" class="stage-img compare-before" alt="Referência anterior" draggable="false" hidden>
-        <div id="compare-labels" hidden><span>Antes</span><span>Depois</span></div>
-      </div>
-
-      <div class="compare-controls">
-        <button type="button" class="btn btn-ghost" id="compare-pin">Fixar antes</button>
-        <label id="compare-slider-wrap" hidden>Divisor antes e depois
-          <input id="compare-slider" type="range" min="0" max="100" value="50">
-        </label>
-      </div>
-
-      <div id="job" hidden>
-        <span id="job-status" role="status"></span>
-        <progress id="job-progress" max="100" aria-label="Progresso"></progress>
-        <button class="btn btn-ghost" id="cancel">Cancelar</button>
-      </div>
-      <div class="zoom-bar">
-        <button type="button" id="zoom-out" title="Reduzir zoom">−</button>
-        <span id="zoom-readout">100%</span>
-        <button type="button" id="zoom-in" title="Aumentar zoom">+</button>
-        <button type="button" id="zoom-100" title="Zoom real 1:1 (pixels nativos)">1:1</button>
-        <button type="button" id="zoom-fit" title="Ajustar à tela">Ajustar</button>
-      </div>
-
-      <div class="toast" id="toast" hidden></div>
-    </main>
-
-    <div id="inspector-resize" role="separator" tabindex="0" aria-orientation="vertical"
-      aria-label="Redimensionar inspetor" aria-valuemin="220" aria-valuemax="420" aria-valuenow="280"></div>
-    <aside class="inspector">
-      <div class="inspector-heading"><strong>Inspetor</strong>
-        <button type="button" class="btn btn-ghost" id="inspector-toggle" title="Recolher inspetor">Recolher</button>
-      </div>
-      <label class="field search-field"><span>Pesquisar ajustes</span>
-        <input type="search" id="settings-search" placeholder="Ex.: sombra, paleta…">
-      </label>
-      <p id="search-empty" class="hint" hidden>Nenhum ajuste encontrado.</p>
-      <section class="inspector-section">
-        <div class="section-title"><strong>Favoritos</strong><button class="btn btn-ghost" id="favorite-palette" type="button">☆ Paleta atual</button></div>
-        <div id="favorites-list"></div>
-      </section>
-      <section class="inspector-section">
-        <details class="recent-menu">
-          <summary id="recent-toggle">Projetos recentes</summary>
-          <div id="recent-projects"></div>
-          <p class="hint" id="recent-empty" hidden>Projetos salvos neste Studio aparecem aqui.</p>
+          </details>
         </details>
-      </section>
+      </div>
       <section class="inspector-section">
         <details id="storage">
           <summary>Armazenamento</summary>
@@ -555,6 +552,14 @@
   <footer class="status-bar">
     <span id="status-resolution">—</span>
     <span id="status-zoom">Zoom 100%</span>
+      <div class="zoom-bar">
+        <button type="button" id="zoom-out" title="Reduzir zoom">−</button>
+        <span id="zoom-readout">100%</span>
+        <button type="button" id="zoom-in" title="Aumentar zoom">+</button>
+        <button type="button" id="zoom-100" title="Zoom real 1:1 (pixels nativos)">1:1</button>
+        <button type="button" id="zoom-fit" title="Ajustar à tela">Ajustar</button>
+      </div>
+
     <span id="status-cpu">CPU —</span>
     <span id="status-ram">RAM —</span>
     <span id="status-time">Tempo —</span>
