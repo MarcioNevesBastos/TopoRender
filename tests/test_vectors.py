@@ -75,8 +75,8 @@ def test_shapefile_zip_requires_prj_and_validates_all_files(tmp_path, monkeypatc
     monkeypatch.setattr(storage, "APP_HOME", tmp_path)
     components = _shape_components()
     missing_prj = _zip_bytes({name: data for name, data in components.items() if not name.endswith(".prj")})
-    with pytest.raises(ValueError, match="CRS|\\.prj"):
-        import_vector(io.BytesIO(missing_prj), len(missing_prj), "district.zip")
+    inferred = import_vector(io.BytesIO(missing_prj), len(missing_prj), "district.zip")
+    assert inferred.source_crs == "EPSG:4326"
 
     body = _zip_bytes(components)
     imported = import_vector(io.BytesIO(body), len(body), "district.zip")
@@ -88,6 +88,27 @@ def test_shapefile_zip_requires_prj_and_validates_all_files(tmp_path, monkeypatc
     bad_crs = _zip_bytes({**components, "district.prj": b"not a CRS"})
     with pytest.raises(ValueError, match="Shapefile ZIP inválido"):
         import_vector(io.BytesIO(bad_crs), len(bad_crs), "district.zip")
+
+
+def test_point_shapefile_without_prj_is_imported(tmp_path, monkeypatch):
+    monkeypatch.setattr(storage, "APP_HOME", tmp_path)
+    shp, shx, dbf = io.BytesIO(), io.BytesIO(), io.BytesIO()
+    with shapefile.Writer(shp=shp, shx=shx, dbf=dbf, shapeType=shapefile.POINT) as writer:
+        writer.field("NM_NOME", "C")
+        writer.point(-68.5, 2.5)
+        writer.record("Cidade Teste")
+    body = _zip_bytes({
+        "cidade.shp": shp.getvalue(),
+        "cidade.shx": shx.getvalue(),
+        "cidade.dbf": dbf.getvalue(),
+    })
+
+    imported = import_vector(io.BytesIO(body), len(body), "cidade.zip")
+    document = json.loads(Path(imported.path).read_text())
+    assert imported.feature_count == 1
+    assert imported.source_crs == "EPSG:4326"
+    assert document["features"][0]["geometry"]["type"] == "Point"
+    assert document["features"][0]["properties"]["NM_NOME"] == "Cidade Teste"
 
 
 def test_shapefile_date_properties_are_normalized_as_iso8601(tmp_path, monkeypatch):
@@ -205,9 +226,9 @@ def test_geojson_rejects_bad_documents_crs_and_coordinate_limits(tmp_path, monke
         "properties": {"name": "EPSG:4326"}}, "features": [bad_properties]}).encode()
     with pytest.raises(ValueError, match="Propriedades"):
         import_vector(io.BytesIO(body), len(body), "bad.geojson")
-    nonpolygon = {"type": "Point", "coordinates": [0, 0]}
+    nonpolygon = {"type": "LineString", "coordinates": [[0, 0], [1, 1]]}
     body = _geojson(nonpolygon)
-    with pytest.raises(ValueError, match="somente polígonos"):
+    with pytest.raises(ValueError, match="somente pontos ou polígonos"):
         import_vector(io.BytesIO(body), len(body), "point.geojson")
     with pytest.raises(ValueError, match="limite"):
         import_vector(io.BytesIO(b""), vectors.MAX_VECTOR_UPLOAD_BYTES + 1, "large.geojson")

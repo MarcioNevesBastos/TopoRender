@@ -100,11 +100,16 @@ def _source_crs(value):
 def _read_shapefile(payload: bytes):
     try:
         components = _zip_components(payload)
-        source = CRS.from_wkt(components[".prj"].decode("utf-8-sig"))
+        if ".prj" in components:
+            source = CRS.from_wkt(components[".prj"].decode("utf-8-sig"))
+        else:
+            source = _infer_missing_shapefile_crs(components)
+        encoding = _shapefile_encoding(components)
         reader = shapefile.Reader(
             shp=io.BytesIO(components[".shp"]),
             shx=io.BytesIO(components[".shx"]),
             dbf=io.BytesIO(components[".dbf"]),
+            encoding=encoding,
         )
         if reader.numRecords > MAX_VECTOR_FEATURES:
             raise ValueError("Shapefile excede 50 mil feições")
@@ -117,6 +122,41 @@ def _read_shapefile(payload: bytes):
             shapefile.ShapefileException, CRSError, RasterioError) as exc:
         raise ValueError("Shapefile ZIP inválido ou sem .prj") from exc
     return _limit_features(features), source
+
+
+def _shapefile_encoding(components):
+    cpg = components.get(".cpg")
+    if cpg:
+        try:
+            name = cpg.decode("ascii").strip().lower()
+        except UnicodeDecodeError:
+            name = ""
+        encodings = {
+            "utf-8": "utf-8",
+            "utf8": "utf-8",
+            "1252": "cp1252",
+            "ansi 1252": "cp1252",
+            "iso88591": "latin-1",
+            "65001": "utf-8",
+        }
+        if name in encodings:
+            return encodings[name]
+    return "latin-1"
+
+
+def _infer_missing_shapefile_crs(components):
+    reader = shapefile.Reader(
+        shp=io.BytesIO(components[".shp"]),
+        shx=io.BytesIO(components[".shx"]),
+        dbf=io.BytesIO(components[".dbf"]),
+    )
+    bounds = reader.bbox
+    if not bounds or len(bounds) < 4:
+        raise ValueError("Não foi possível identificar o CRS do Shapefile")
+    west, south, east, north = bounds
+    if west >= -180 and east <= 180 and south >= -90 and north <= 90:
+        return CRS.from_epsg(4326)
+    raise ValueError("Shapefile sem .prj e com coordenadas projetadas não suportadas")
 
 
 def _zip_components(payload):
@@ -141,8 +181,8 @@ def _read_zip_parts(archive, entries):
 
 
 def _validate_shapefile_parts(parts, names):
-    if not {".shp", ".shx", ".dbf", ".prj"} <= parts.keys() or len(parts) != len(names):
-        raise ValueError("Shapefile precisa conter .shp, .shx, .dbf e .prj")
+    if not {".shp", ".shx", ".dbf"} <= parts.keys() or len(parts) != len(names):
+        raise ValueError("Shapefile precisa conter .shp, .shx e .dbf")
     stems = {Path(name).stem.casefold() for name in names}
     if len(stems) != 1 or set(parts) - _SHAPE_PARTS:
         raise ValueError("Componentes Shapefile inválidos")
@@ -190,10 +230,15 @@ def _validated_feature(feature, source):
 
 
 def _validate_geometry(geometry):
-    if geometry.is_empty or geometry.geom_type not in ("Polygon", "MultiPolygon"):
-        raise ValueError("São aceitos somente polígonos não vazios")
-    if not geometry.is_valid or geometry.area <= 0:
+    if geometry.is_empty or geometry.geom_type not in (
+            "Polygon", "MultiPolygon", "Point", "MultiPoint"):
+        raise ValueError("São aceitos somente pontos ou polígonos não vazios")
+    if not geometry.is_valid:
         raise ValueError(explain_validity(geometry))
+    if geometry.geom_type in ("Polygon", "MultiPolygon") and geometry.area <= 0:
+        raise ValueError(explain_validity(geometry))
+    if geometry.geom_type in ("Point", "MultiPoint"):
+        return
     polygons = [geometry] if geometry.geom_type == "Polygon" else geometry.geoms
     count = sum(len(polygon.exterior.coords) + sum(len(ring.coords) for ring in polygon.interiors)
                 for polygon in polygons)
@@ -210,7 +255,7 @@ def _validate_wgs84(geometry):
 
 def _limit_features(features):
     if not features:
-        raise ValueError("O vetor não contém polígonos")
+        raise ValueError("O vetor não contém polígonos ou feições")
     return features
 
 
@@ -259,26 +304,37 @@ def _projected_geometries(path: str, reference: SpatialReference):
 
 
 def vector_mask(path: str, reference: SpatialReference) -> np.ndarray:
-    """Rasterize polygon interiors on the supplied reference grid."""
+    """Rasterize point locations or polygon interiors on the supplied reference grid."""
     if not path or not Path(path).is_file():
         raise ValueError("O arquivo vetorial não está disponível")
     geometries = _projected_geometries(path, reference)
-    mask = geometry_mask([mapping(item) for item in geometries],
-                         out_shape=(reference.height, reference.width), transform=reference.transform,
-                         all_touched=False, invert=True)
+    if geometries and all(item.geom_type in ("Point", "MultiPoint") for item in geometries):
+        mask = rasterize(((mapping(item), 1) for item in geometries),
+                         out_shape=(reference.height, reference.width),
+                         transform=reference.transform, fill=0,
+                         all_touched=True, dtype="uint8").astype(bool)
+    else:
+        mask = geometry_mask([mapping(item) for item in geometries],
+                             out_shape=(reference.height, reference.width), transform=reference.transform,
+                             all_touched=False, invert=True)
     if not mask.any():
-        raise ValueError("O polígono não tem interseção com o terreno")
+        raise ValueError("O vetor não tem interseção com o terreno")
     return np.ascontiguousarray(mask)
 
 
 def vector_outline(path: str, reference: SpatialReference) -> np.ndarray:
-    """Rasterize polygon exterior and hole boundaries on the same grid."""
+    """Rasterize point locations or polygon boundaries on the same grid."""
     if not path or not Path(path).is_file():
         raise ValueError("O arquivo vetorial não está disponível")
     geometries = _projected_geometries(path, reference)
-    outline = rasterize(((mapping(item.boundary), 1) for item in geometries),
-                        out_shape=(reference.height, reference.width), transform=reference.transform,
-                        fill=0, all_touched=True, dtype="uint8").astype(bool)
+    if geometries and all(item.geom_type in ("Point", "MultiPoint") for item in geometries):
+        outline = rasterize(((mapping(item), 1) for item in geometries),
+                            out_shape=(reference.height, reference.width), transform=reference.transform,
+                            fill=0, all_touched=True, dtype="uint8").astype(bool)
+    else:
+        outline = rasterize(((mapping(item.boundary), 1) for item in geometries),
+                            out_shape=(reference.height, reference.width), transform=reference.transform,
+                            fill=0, all_touched=True, dtype="uint8").astype(bool)
     if not outline.any() and not any(geometry_mask([mapping(item)],
             out_shape=(reference.height, reference.width), transform=reference.transform,
             invert=True).any() for item in geometries):

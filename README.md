@@ -140,8 +140,9 @@ memória disponível. Para 8K, use o perfil avançado em uma máquina com RAM su
   georreferenciamento e máscara nodata. Imagens sem referência espacial podem
   ser exportadas como PNG, mas não como GeoTIFF.
 - Importe limites em **GeoJSON com CRS declarado** ou **Shapefile compactado em
-  ZIP** com `.shp`, `.shx`, `.dbf` e `.prj` (`.cpg` é opcional). São aceitos
-  polígonos e multipolígonos válidos; o Studio reprojeta as feições e permite
+  ZIP** com `.shp`, `.shx` e `.dbf` (`.prj` é opcional para coordenadas
+  geográficas; `.cpg` é opcional). São aceitos pontos, polígonos e
+  multipolígonos válidos; o Studio reprojeta as feições e permite
   exibir seus contornos ou recortar o terreno. Projetos `.toporender` versão 2
   carregam esses vetores junto com a cena; a versão 1 continua sendo aceita.
 - No Inspetor, configure curvas de nível em metros, escala gráfica, seta do
