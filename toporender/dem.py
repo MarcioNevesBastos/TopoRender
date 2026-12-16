@@ -680,6 +680,22 @@ def _read_geotiff_band(src, cfg, height, width):
     from rasterio.enums import Resampling
 
     resampling = Resampling.bilinear if (height < src.height or width < src.width) else Resampling.nearest
+    if src.count >= 3:
+        bands = src.read((1, 2, 3), out_shape=(3, height, width),
+                         resampling=resampling, masked=True)
+        masks = np.ma.getmaskarray(bands)
+        rgb = np.ma.filled(bands, 0.0).astype(np.float32)
+        raw = (
+            np.float32(0.299) * rgb[0]
+            + np.float32(0.587) * rgb[1]
+            + np.float32(0.114) * rgb[2]
+        )
+        valid = ~masks.any(axis=0)
+        if cfg.nodata is not None and math.isfinite(cfg.nodata):
+            valid &= ~np.isclose(raw, np.float32(cfg.nodata), rtol=0.0, atol=1e-4)
+        valid &= np.isfinite(raw)
+        return raw, valid
+
     masked = src.read(1, out_shape=(height, width), resampling=resampling, masked=True)
     valid = ~np.ma.getmaskarray(masked)
     raw = np.ma.filled(masked, 0.0).astype(np.float32)

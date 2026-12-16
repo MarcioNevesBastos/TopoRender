@@ -148,6 +148,25 @@ def test_dem_and_overlay_upload_formats(api):
         assert response.status_code == 200, response.text
 
 
+def test_multiband_tiff_is_rendered_as_dem(tmp_path):
+    import rasterio
+
+    for band_count in (3, 4):
+        path = tmp_path / f"rgb_{band_count}.tiff"
+        with rasterio.open(path, "w", driver="GTiff", count=band_count,
+                           dtype="uint8", width=16, height=16) as out:
+            for band in range(1, band_count + 1):
+                values = np.full((16, 16), 40 * band, dtype="uint8")
+                out.write(values, band)
+
+        spec = parse_spec({
+            "dem": {"source": "file", "path": str(path)},
+            "render": {"long_side": 16, "quality": "fast"},
+        })
+        result = RenderEngine().render(spec, fmt="png", use_cache=False)
+        assert result.image_bytes.startswith(b"\x89PNG")
+
+
 def test_cartographic_overlay_matches_preview_and_geotiff(tmp_path):
     import rasterio
     from affine import Affine
