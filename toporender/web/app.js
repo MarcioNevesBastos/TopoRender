@@ -5,7 +5,7 @@ import { bindControls, initCompass, uploadDemFile, setActiveSourceBtn, applyPres
 import { initStorage } from "./api.js";
 import { initProjects } from "./projects.js";
 import { initHistory } from "./history.js";
-import { initSettings, toggleFavorite, updateStars } from "./settings.js";
+import { initSettings, toggleFavorite, updateStars, refreshPaletteEditor } from "./settings.js";
 import { initComparison } from "./compare.js";
 import { syncSceneUI } from "./scene.js";
 
@@ -43,6 +43,7 @@ function fillOptions(cat) {
   const selPal = $("sel-palette");
   cat.palettes.forEach((p) => {
     const opt = document.createElement("option");
+    if (p.id === "custom") opt.id = "palette-custom";
     opt.value = p.id;
     opt.textContent = p.name;
     selPal.appendChild(opt);
@@ -87,7 +88,8 @@ function fillPlaces(cat) {
       document.querySelectorAll(".place-btn").forEach((b) => b.classList.remove("is-active"));
       btn.classList.add("is-active");
       setActiveSourceBtn("");
-      state.dem = { source: "terrarium", path: null, bbox: place.bbox, label: place.name };
+      state.dem = { source: "terrarium", path: null, bbox: place.bbox, label: place.name, elevation_range_m: null };
+      refreshPaletteEditor();
       $("dem-status").textContent = `Terrarium: ${place.name} (${place.tag})`;
       state.fittedOnce = false;
       schedulePreview(10);

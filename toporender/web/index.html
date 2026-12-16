@@ -48,7 +48,7 @@
       <span id="perf-text">Pronto</span>
     </div>
 
-    <details class="export"><summary>Exportar PNG ⌄</summary><div class="topbar-actions">
+    <details class="export"><summary>Exportar ⌄</summary><div class="topbar-actions">
       <label class="select-inline">
         <span>Preview</span>
         <select id="preview-res">
@@ -68,13 +68,21 @@
       <label class="select-inline">
         <span>Bits</span>
         <select id="export-bits">
-          <option value="8" selected>8-bit PNG</option>
-          <option value="16">16-bit PNG</option>
+          <option value="8" selected>8-bit</option>
+          <option value="16">16-bit</option>
+        </select>
+      </label>
+      <label class="select-inline">
+        <span>Formato</span>
+        <select id="export-format" aria-describedby="export-format-hint">
+          <option value="png" selected>PNG</option>
+          <option value="geotiff" id="export-geotiff" disabled>GeoTIFF</option>
         </select>
       </label>
       <button type="button" class="btn btn-primary" id="download-btn">
-        Baixar PNG Alta Res.
+        Baixar Arquivo Alta Res.
       </button>
+      <span id="export-format-hint" class="export-format-hint" role="status">GeoTIFF requer um DEM georreferenciado.</span>
     </div></details>
     <button type="button" class="btn btn-ghost" id="fullscreen" title="Alternar tela cheia" aria-label="Tela cheia">⛶</button>
   </header>
@@ -202,6 +210,21 @@
             <div class="status-note" id="dem-status">Terreno demonstrativo de alta definição (erosão fluvial)</div>
 
             <div class="bbox-box" id="bbox-box" hidden>
+              <div class="terrarium-map">
+                <div class="map-toolbar">
+                  <button type="button" class="btn btn-chip" id="map-select-toggle" aria-pressed="false">Selecionar área</button>
+                  <div class="map-zoom-controls" aria-label="Zoom do mapa">
+                    <button type="button" class="btn btn-chip" id="map-zoom-out" aria-label="Diminuir zoom">−</button>
+                    <output id="map-zoom-label">Mapa</output>
+                    <button type="button" class="btn btn-chip" id="map-zoom-in" aria-label="Aumentar zoom">+</button>
+                  </div>
+                </div>
+                <canvas id="terrarium-map" width="640" height="280" tabindex="0"
+                        aria-label="Mapa Terrarium. Arraste para mover; use os campos de coordenadas para editar a área."></canvas>
+                <p class="map-help">Arraste para mover. Ative “Selecionar área” e arraste para definir o retângulo. Setas movem o mapa; + e − ajustam o zoom.</p>
+                <div class="map-estimate" id="bbox-estimate" role="status" aria-live="polite">Escolha uma área para estimar os tiles.</div>
+                <div class="map-status" id="map-status" role="status" aria-live="polite"></div>
+              </div>
               <div class="grid-2">
                 <label class="field"><span>Oeste</span><input id="bbox-w" type="number" step="0.05" value="-44.90"></label>
                 <label class="field"><span>Norte</span><input id="bbox-n" type="number" step="0.05" value="-22.20"></label>
@@ -210,6 +233,41 @@
               </div>
               <button type="button" class="btn btn-secondary btn-full" id="apply-bbox">Carregar Área (Terrarium)</button>
             </div>
+          </details>
+          <details class="group" id="vector-layer">
+            <summary>Limites vetoriais</summary>
+            <div class="btn-row">
+              <button type="button" class="btn btn-secondary" id="vector-upload-btn">Importar GeoJSON / ZIP</button>
+              <button type="button" class="btn btn-ghost" id="vector-clear-btn" hidden>Remover</button>
+            </div>
+            <input type="file" id="vector-file-input" accept=".geojson,.json,.zip" hidden>
+            <div class="status-note" id="vector-status" role="status">Nenhum limite carregado</div>
+            <label class="check"><input type="checkbox" id="vector-enabled" disabled>
+              <span>Exibir contornos</span>
+            </label>
+            <label class="check"><input type="checkbox" id="vector-clip" disabled>
+              <span>Recortar terreno pelo polígono</span>
+            </label>
+            <p class="hint">GeoJSON com CRS declarado ou Shapefile ZIP com .prj. Os dados ficam no armazenamento local do Studio.</p>
+          </details>
+          <details class="group" id="cartography-controls">
+            <summary>Elementos cartográficos</summary>
+            <label class="check"><input type="checkbox" id="cart-contours"><span>Curvas de nível</span></label>
+            <label class="field"><span>Intervalo das curvas (m)</span><input id="cart-contour-interval" type="number" min="0.1" max="100000" step="10" value="50"></label>
+            <label class="check"><input type="checkbox" id="cart-scale"><span>Escala gráfica</span></label>
+            <label class="field"><span>Posição da escala</span>
+              <select id="cart-scale-anchor"><option value="bottom-left">Inferior esquerda</option><option value="bottom-right">Inferior direita</option><option value="top-left">Superior esquerda</option><option value="top-right">Superior direita</option></select>
+            </label>
+            <label class="check"><input type="checkbox" id="cart-north"><span>Seta do norte verdadeiro</span></label>
+            <label class="field"><span>Posição do norte</span>
+              <select id="cart-north-anchor"><option value="top-right">Superior direita</option><option value="top-left">Superior esquerda</option><option value="bottom-right">Inferior direita</option><option value="bottom-left">Inferior esquerda</option></select>
+            </label>
+            <label class="check"><input type="checkbox" id="cart-grid"><span>Grade de coordenadas</span></label>
+            <label class="field"><span>Intervalo da grade</span><input id="cart-grid-interval" type="number" min="0.000001" max="10000000" step="0.1" value="1"></label>
+            <label class="field"><span>CRS da grade</span><input id="cart-grid-crs" type="text" maxlength="64" value="EPSG:4326"></label>
+            <label class="check"><input type="checkbox" id="cart-labels"><span>Rótulos de coordenadas</span></label>
+            <label class="field"><span>Cor</span><input id="cart-line-color" type="color" value="#fffbf4"></label>
+            <label class="field"><span>Espessura (px)</span><input id="cart-line-width" type="number" min="0.5" max="12" step="0.5" value="1.5"></label>
           </details>
           <details class="group"><summary>Enquadramento &amp; Tamanho do Chão / Mar</summary>
             <label class="field">
@@ -236,6 +294,12 @@
               <span>Paleta de elevação</span>
               <select id="sel-palette"></select>
             </label>
+            <div id="custom-palette-editor" class="custom-palette-editor" hidden>
+              <p id="palette-range" class="hint" aria-live="polite">Carregando faixa de altitude do DEM…</p>
+              <div id="palette-stops"></div>
+              <button type="button" class="btn btn-chip" id="palette-add-stop">Adicionar altitude</button>
+              <p id="palette-error" class="hint" role="status" aria-live="polite"></p>
+            </div>
             <label class="field">
               <span>Tone Mapping</span>
               <select id="sel-tonemap">
@@ -383,6 +447,26 @@
                   <span>Cor solar física (Kasten-Young)</span>
                 </label>
               </div>
+            </div>
+            <div class="solar-calculator" id="solar-calculator">
+              <label class="check solar-toggle">
+                <input type="checkbox" id="chk-solar-enabled">
+                <span>Calcular direção solar por local e horário</span>
+              </label>
+              <div class="solar-fields" id="solar-fields" hidden>
+                <div class="grid-2">
+                  <label class="field"><span>Data local</span><input type="date" id="solar-date"></label>
+                  <label class="field"><span>Hora local</span><input type="time" id="solar-time"></label>
+                </div>
+                <label class="field"><span>Fuso IANA</span><input type="text" id="solar-timezone" maxlength="64" placeholder="America/Sao_Paulo"></label>
+                <div class="grid-2">
+                  <label class="field"><span>Latitude (opcional)</span><input type="number" id="solar-latitude" min="-90" max="90" step="any" placeholder="Centro do DEM"></label>
+                  <label class="field"><span>Longitude (opcional)</span><input type="number" id="solar-longitude" min="-180" max="180" step="any" placeholder="Centro do DEM"></label>
+                </div>
+                <p class="hint">Usa o centro se o DEM tiver CRS; sem CRS, preencha latitude e longitude.</p>
+                <button type="button" class="btn btn-secondary btn-full" id="solar-calculate">Calcular posição solar</button>
+              </div>
+              <p class="solar-status" id="solar-status" role="status" aria-live="polite">Modo manual: direção e altura do Sol ficam sob controle do compasso.</p>
             </div>
           </div>
 

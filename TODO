@@ -1,8 +1,10 @@
 # TopoRender — plano de melhorias
 
 A etapa 4.1 tem sete tarefas validadas. Falta executar a validação do
-inicializador no Windows (4.1.7). O registro no fim do arquivo reúne
-as evidências e os limites das medições.
+inicializador no Windows (4.1.7). Na etapa 4.3, os itens 4.3.2–4.3.6 foram
+validados, inclusive a conferência visual dos elementos cartográficos em desktop
+e celular. O GeoTIFF (4.3.1) ainda aguarda conferência no QGIS, indisponível nos
+ambientes desta execução.
 
 ## Como acompanhar
 
@@ -16,9 +18,9 @@ as evidências e os limites das medições.
 | --- | --- | --- |
 | 4.1 | 7/8 | Validar iniciar.bat no Windows |
 | 4.2 | 6/6 | Preservar a referência espacial |
-| 4.3 | 0/6 | Preservar a referência espacial |
+| 4.3 | 5/6 | Conferir GeoTIFF no QGIS (4.3.1) |
 | 5.0 | 0/4 | Validar o processamento em blocos |
-| Total | 13/24 | |
+| Total | 18/24 | |
 
 ## 4.1 — Desempenho e estabilidade
 
@@ -97,30 +99,30 @@ as evidências e os limites das medições.
 ## 4.3 — Cartografia profissional
 
 - [ ] 4.3.1 Preservar georreferenciamento e exportar GeoTIFF — Alta · G · Após 4.2.1
-  - [ ] Propagar sistema de coordenadas, transformação espacial e nodata durante recorte, redimensionamento e enquadramento.
-  - [ ] Oferecer GeoTIFF quando houver referência espacial válida e explicar indisponibilidade em imagens sem referência.
-  - Aceite — Reabrir a saída no Rasterio e no QGIS. Comparar extensão, coordenadas de controle e nodata com a origem.
+  - [x] Propagar sistema de coordenadas, transformação espacial e nodata durante recorte, redimensionamento e enquadramento.
+  - [x] Oferecer GeoTIFF quando houver referência espacial válida e explicar indisponibilidade em imagens sem referência.
+  - Aceite — Reabrir a saída no Rasterio e no QGIS. Comparar extensão, coordenadas de controle e nodata com a origem. Rasterio validado; QGIS indisponível nos ambientes desta execução.
 
-- [ ] 4.3.2 Selecionar terreno em mapa interativo — Média · G · Após 4.3.1, 4.1.6
-  - [ ] Permitir seleção de área e estimar volume de tiles antes do download.
+- [x] 4.3.2 Selecionar terreno em mapa interativo — Média · G · Após 4.3.1, 4.1.6
+  - [x] Permitir seleção de área e estimar volume de tiles antes do download.
   - Aceite — Conferir limites escolhidos, área excessiva, interrupção de rede e reúso de tiles locais.
 
-- [ ] 4.3.3 Importar vetores e recortar por polígono — Média · G · Após 4.3.1
-  - [ ] Importar GeoJSON e Shapefile, validar geometrias e compatibilizar projeções.
-  - [ ] Exibir limites territoriais e aplicar máscara de recorte.
+- [x] 4.3.3 Importar vetores e recortar por polígono — Média · G · Após 4.3.1
+  - [x] Importar GeoJSON e Shapefile, validar geometrias e compatibilizar projeções.
+  - [x] Exibir limites territoriais e aplicar máscara de recorte.
   - Aceite — Testar polígonos com furos, projeções diferentes, geometria inválida e área sem interseção.
 
-- [ ] 4.3.4 Adicionar elementos cartográficos — Média · G · Após 4.3.1
-  - [ ] Gerar curvas de nível e permitir configurar escala gráfica, rosa dos ventos, grade e coordenadas.
-  - Aceite — Conferir cotas, distância, orientação e posição da grade em terreno conhecido no preview e na exportação.
+- [x] 4.3.4 Adicionar elementos cartográficos — Média · G · Após 4.3.1
+  - [x] Gerar curvas de nível e permitir configurar escala gráfica, rosa dos ventos, grade e coordenadas.
+  - Aceite — Testes determinísticos e igualdade RGB entre preview PNG e GeoTIFF passaram; conferência visual final registrada na aceitação integrada.
 
-- [ ] 4.3.5 Criar editor de paletas por altitude — Média · M · Após 4.2.1
-  - [ ] Editar cores e intervalos de altitude e salvar a paleta no projeto.
-  - Aceite — Testar limites das faixas, valores repetidos e reprodução das cores após reabrir.
+- [x] 4.3.5 Criar editor de paletas por altitude — Média · M · Após 4.2.1
+  - [x] Editar cores e intervalos de altitude e salvar a paleta no projeto.
+  - Aceite — Limites da faixa, duplicatas, cores inválidas, edição visual e reprodução após reabrir projeto v2 validados.
 
-- [ ] 4.3.6 Simular iluminação solar — Média · M · Após 4.3.1
-  - [ ] Calcular azimute e elevação com localização, data, hora e fuso. Preservar o controle manual.
-  - Aceite — Comparar casos de referência em fusos diferentes e validar o comportamento com o Sol abaixo do horizonte.
+- [x] 4.3.6 Simular iluminação solar — Média · M · Após 4.3.1
+  - [x] Calcular azimute e elevação com localização, data, hora e fuso. Preservar o controle manual.
+  - Aceite — NOAA comparado em Boulder, Londres/UTC e Tromsø no verão/inverno; rejeita fuso inválido e horário inexistente, escolhe a primeira ocorrência DST, preserva a luz manual e desliga luz direta/sombras abaixo do horizonte.
 
 ## 5.0 — Evolução do motor de renderização
 
@@ -176,3 +178,20 @@ as evidências e os limites das medições.
 - 4.2.6 — Comparação com imagem de referência independente, divisor móvel e zoom/deslocamento sincronizados. Testados no Chrome: fixação, divisor em 33%, sincronização e remoção da referência.
 - Verificação — `docker compose run --rm --build tests`: 31 testes aprovados; cobertura total Python de 94%, incluindo `projects.py` com 91% e `server.py` com 93%. `docker compose run --rm web-tests`: 5 testes aprovados e cobertura de linhas JavaScript de 95,79%. Radon: complexidade ciclomática máxima 8 em `projects.py` e 7 em `server.py`. `git diff --check` sem erros.
 - Evidência visual — Capturas em `/tmp/toporender-stage42-final.png` (desktop), `/tmp/toporender-stage42-small.png` (800 px) e `/tmp/toporender-stage42-mobile.png` (390 px). O Studio não oferece seletor de tema; portanto, a verificação de múltiplos temas não se aplica. A validação visual foi feita em Chrome/Linux, sem execução em Windows.
+
+## Registro de execução da etapa 4.3
+
+- 4.3.1 — Referência espacial, máscara de origem e exportação GeoTIFF implementadas. Rasterio 1.5.2 reabriu o arquivo de teste e confirmou CRS EPSG:32610, transformação afim e máscara nodata. A tarefa principal segue aberta porque QGIS não está instalado no host nem no container.
+- 4.3.2 — Estimativa e carregamento usam o mesmo plano de tiles; a interface mostra zoom, quantidade, amostra de armazenamento do cache e bloqueia áreas acima de 1024 tiles. No browser, o arraste atualizou os quatro limites e a estimativa de 378 para 299 tiles sem trocar a cena ativa.
+- 4.3.2 — A conferência encontrou `/map.js` retornando 404, o que abortava `app.js` e deixava os controles sem handlers. O teste HTTP falhou antes da correção e passou depois de incluir `map.js` na lista de módulos estáticos. Também foi corrigido o grid de coordenadas, que cortava os campos Norte/Sul.
+- 4.3.3 — Importação de GeoJSON e Shapefile ZIP com CRS declarado, reprojeção para WGS84, validação de polígonos e limites de tamanho/expansão. Testados furos, bordas, ausência de interseção, CRS ausente, geometrias inválidas, traversal, duplicatas, symlinks, arquivos truncados, excesso de feições/coordenadas e campos de data serializados em ISO 8601. O projeto v2 leva o GeoJSON canônico e continua lendo v1.
+- 4.3.3 — Preview e GeoTIFF aplicam recorte e contornos na mesma referência espacial. Upload inválido preserva a camada anterior. No Chrome, o upload exibiu `qa-vector.geojson · 1 feições · EPSG:4326`; o aviso para DEM sem CRS apareceu com a cena demo, que não possui referência geográfica. Sem overflow no viewport 1366×614.
+- 4.3.3 — Docker: 56 testes Python focados passaram; 8 testes JavaScript passaram. QGIS não instalado, validação do item 4.3.1 continua pendente.
+- 4.3.4 — Curvas em metros, escala gráfica, norte verdadeiro, grade e rótulos projetados na malha do DEM. Teste determinístico comparou pixels RGB do preview e GeoTIFF e confirmou a máscara original. A revisão visual também ajustou a escala para não cobrir rótulos de coordenadas; a regressão compara os pixels dessa região.
+- 4.3.5 — Editor com 2–32 paradas, altitudes em metros dentro da faixa informada pelo preview, cores hex e validação de ordem/duplicatas. Interpolação linear em espaço de cor sRGB, cache de 32 LUTs e persistência no projeto v2. Docker: 11 casos Python focados aprovados; 11 testes web aprovados, cobertura de linhas JavaScript 96,94%. Chrome confirmou a faixa DEM e os controles de adicionar/editar/remover.
+- 4.3.6 — Posição NOAA calculada com `datetime` e `zoneinfo`; CRS fornece o centro do DEM e entradas sem CRS exigem coordenadas. A hora repetida usa `fold=0` e mostra o UTC selecionado; horário inexistente e fuso inválido são rejeitados. No horizonte noturno, luz direta, sombras e glint são desligados; a luz do céu permanece ativa. Controles nativos de data/hora no navegador; o modo manual voltou a azimute 310° e altura 24° após alternar na interface. `tzdata` incluído em `requirements.txt`, `pyproject.toml` e dependências Docker para fornecer a base IANA no Windows.
+- 4.3.6 — Docker focado: 15 testes Python passaram, incluindo comparação de render noturno contra modo manual equivalente. Cobertura de `solar.py`: 57/61 linhas (93%). Node: 12 testes passaram; cobertura total de linhas JavaScript 96,91%, com `controls.js` 91,99% e `preview.js` 93,77%. Chrome local a 1366×614 confirmou posição de referência azimute 98,4°/altura 47,4°, noite polar, estado DST ambíguo e retorno aos controles manuais.
+- Interface — Chrome em 1366×614 e 390×844. Sem overflow horizontal; barra de estado visível. No viewport estreito, o usuário precisa recolher Ferramentas e abrir o Inspetor. Capturas finais em `/tmp/toporender-4-3-final-desktop.png`, `/tmp/toporender-4-3-final-mobile.png`, `/tmp/toporender-4-3-solar-native.png` e `/tmp/toporender-4-3-solar-restored.png`.
+- Limite visual — A fonte Terrarium respondeu HTTP 502 neste ambiente e não havia tiles no cache. A tela mostrou o aviso de indisponibilidade, manteve o terreno atual e permitiu selecionar coordenadas; a aparência dos tiles reais não pôde ser conferida. O teste automatizado cobriu cache local e falha de API.
+- Verificação integrada — Docker: 101 testes Python passaram; cobertura total do pacote 72% por incluir módulos legados, e cobertura das linhas executáveis alteradas 1286/1347 (95,5%), com cada arquivo Python alterado acima de 90%. Node: 13 testes passaram, cobertura de linhas 96,94%. Radon analisou 241 blocos, média 3,89; funções alteradas: máximos de 10 para complexidade ciclomática, 13 para cognitiva aproximada, 3 níveis de aninhamento, 53 linhas e 5 parâmetros; nenhum ciclo interno. O limite de sete dependências diretas ainda é excedido por `pipeline.py` (10 dependências internas, módulo de orquestração); `jscpd` não está instalado, portanto a duplicação ainda precisa de medição. Revisão estática corrigiu a serialização de campos `date` do Shapefile e adicionou `tzdata` para instalações locais no Windows.
+- Pendências — QGIS não está instalado no host nem no contêiner para conferir visualmente o GeoTIFF (4.3.1). A validação de `iniciar.bat` no Windows (4.1.7) também permanece aberta. O carregamento de tiles Terrarium respondeu HTTP 502 neste ambiente; a seleção, o cache e a falha de API foram testados, mas a aparência dos tiles remotos não pôde ser conferida.

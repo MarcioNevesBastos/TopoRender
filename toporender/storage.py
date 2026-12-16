@@ -9,19 +9,24 @@ from .config import APP_HOME
 FORMATS = {".jpg": "JPEG", ".jpeg": "JPEG", ".png": "PNG", ".webp": "WEBP",
            ".tif": "TIFF", ".tiff": "TIFF"}
 MAX_UPLOAD_BYTES = 512 * 1024 ** 2
+MAX_VECTOR_BYTES = 100 * 1024 ** 2
 MAX_PIXELS = 64_000_000
 
 
 def validate_paths(spec):
     root = APP_HOME / "uploads"
-    for value in (spec.dem.path, spec.style.overlay_path):
+    assets = ((spec.dem.path, set(FORMATS)), (spec.style.overlay_path, set(FORMATS)),
+              (spec.vector.path, {".geojson"}))
+    for value, formats in assets:
         if not value:
             continue
         path = Path(value)
-        if path.parent != root or path.is_symlink() or not path.is_file():
+        if path.parent != root or root.is_symlink() or path.is_symlink() or not path.is_file():
             raise ValueError("Use um arquivo enviado ao Studio")
-        if root.is_symlink() or path.suffix.lower() not in FORMATS:
+        if path.suffix.lower() not in formats:
             raise ValueError("Arquivo não permitido")
+        if path.suffix.lower() == ".geojson" and path.stat().st_size > MAX_VECTOR_BYTES:
+            raise ValueError("Vetor excede 100 MiB")
 
 
 def _dimensions(width, height):

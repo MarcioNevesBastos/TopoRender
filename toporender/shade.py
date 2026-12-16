@@ -5,6 +5,8 @@ from __future__ import annotations
 import math
 import struct
 import zlib
+from dataclasses import dataclass
+from functools import lru_cache
 from pathlib import Path
 from typing import Dict, Optional, Tuple
 
@@ -13,9 +15,50 @@ import numba as nb
 import numpy as np
 
 from .config import FloorConfig, LightConfig, PALETTES, PALETTE_WATER, StyleConfig, parse_hex_rgb
+from .cartography import composite_rgba_overlay
 
 _LUT_SIZE = 2048
 _LUT_CACHE: Dict[str, np.ndarray] = {}
+
+
+@dataclass(frozen=True)
+class ShadeTerrainInput:
+    elev: np.ndarray
+    normals: np.ndarray
+    sun_visibility: np.ndarray
+    sky: np.ndarray
+    bounce: np.ndarray
+    micro_ao: np.ndarray
+    water: np.ndarray
+    valid: np.ndarray
+    latitude: float
+    light: LightConfig
+    style: StyleConfig
+    floor: FloorConfig
+    overlay_rgb: Optional[np.ndarray] = None
+    overlay_alpha: Optional[np.ndarray] = None
+
+
+@dataclass(frozen=True)
+class _ShadeContext:
+    arrays: tuple
+    palette: tuple
+    overlay: tuple
+    lighting: tuple
+    surface: tuple
+    terrain: tuple
+    sea_mask: np.ndarray
+
+
+@dataclass(frozen=True)
+class ImageEncodingOptions:
+    tonemap: str = "agx"
+    bit_depth: int = 8
+    dpi: int = 300
+    fmt: str = "png"
+    fast_compress: bool = False
+    alpha: Optional[np.ndarray] = None
+    overlay_rgba: Optional[np.ndarray] = None
 
 
 # ---------------------------------------------------------------------------
@@ -35,8 +78,18 @@ def hex_to_linear(hex_str: str) -> Tuple[float, float, float]:
     )
 
 
-def palette_lut_linear(palette_name: str) -> np.ndarray:
-    """Return cached (2048, 3) linear float32 palette LUT."""
+def palette_lut_linear(
+    palette_name: str,
+    custom_stops: tuple = (),
+    lower_m: float = 0.0,
+    upper_m: float = 1.0,
+) -> np.ndarray:
+    """Return a cached linear LUT, interpolating custom stops in metre space."""
+    if custom_stops:
+        normalized = tuple((float(altitude), str(color)) for altitude, color in custom_stops)
+        return _custom_palette_lut(normalized, float(lower_m), float(upper_m))
+    if palette_name == "custom":
+        raise ValueError("Paleta personalizada sem paradas de altitude")
     if palette_name in _LUT_CACHE:
         return _LUT_CACHE[palette_name]
     stops = PALETTES.get(palette_name, PALETTES["clay_cycles"])
@@ -48,6 +101,85 @@ def palette_lut_linear(palette_name: str) -> np.ndarray:
     lut = np.ascontiguousarray(np.minimum(lin, 0.86), dtype=np.float32)
     _LUT_CACHE[palette_name] = lut
     return lut
+
+
+@lru_cache(maxsize=32)
+def _custom_palette_lut(parsed, lower, upper):
+    _validate_palette_range(parsed, lower, upper)
+    rgb = np.array([parse_hex_rgb(color) for _, color in parsed], dtype=np.float64)
+    return _interpolate_custom_palette(parsed, lower, upper, rgb)
+
+
+def _validate_palette_range(parsed, lower, upper):
+    if not math.isfinite(lower) or not math.isfinite(upper) or lower >= upper:
+        raise ValueError("A paleta exige uma faixa de altitude não vazia")
+    _validate_palette_stops(parsed)
+    if parsed[0][0] < lower or parsed[-1][0] > upper:
+        raise ValueError(
+            "Paleta fora da faixa do DEM: Faixa do DEM: "
+            f"{lower:.17g} até {upper:.17g} m")
+
+
+def _validate_palette_stops(parsed):
+    if not 2 <= len(parsed) <= 32:
+        raise ValueError("Paleta personalizada exige de 2 a 32 altitudes finitas")
+    if any(not math.isfinite(altitude) for altitude, _ in parsed):
+        raise ValueError("Paleta personalizada exige de 2 a 32 altitudes finitas")
+    if any(parsed[index][0] >= parsed[index + 1][0] for index in range(len(parsed) - 1)):
+        raise ValueError("Altitudes da paleta devem ser únicas e crescentes")
+
+
+def _interpolate_custom_palette(parsed, lower, upper, rgb):
+    altitude_grid = np.linspace(lower, upper, _LUT_SIZE)
+    elevations = np.array([altitude for altitude, _ in parsed])
+    srgb = np.column_stack([np.interp(altitude_grid, elevations, rgb[:, ch]) for ch in range(3)])
+    linear = np.where(srgb <= 0.04045, srgb / 12.92, ((srgb + 0.055) / 1.055) ** 2.4)
+    lut = np.ascontiguousarray(np.minimum(linear, 0.86), dtype=np.float32)
+    return lut
+
+
+def _sea_mask(water_core, valid_core, style, floor):
+    use_sea = bool(style.water_enabled or floor.mode == "ocean")
+    sea = (~valid_core) | (water_core if use_sea else np.zeros_like(valid_core, dtype=bool))
+    return sea, ~sea
+
+
+def _terrain_percentiles(elevation, land_mask):
+    step = max(1, max(elevation.shape) // 512)
+    sample = elevation[::step, ::step]
+    land = land_mask[::step, ::step]
+    values = sample[land] if land.any() else sample.ravel()
+    low, high = np.percentile(values, [2.0, 98.0])
+    return float(low), float(high), 1.0 / max(float(high - low), 1.0)
+
+
+def _palette_values(style, elevation, valid, range_values):
+    low, high, inverse = range_values
+    if style.palette != "custom":
+        return palette_lut_linear(style.palette), low, inverse
+    values = elevation[valid]
+    if not values.size:
+        raise ValueError("A paleta personalizada requer altitudes válidas no DEM")
+    low, high = float(np.min(values)), float(np.max(values))
+    lut = palette_lut_linear(style.palette, style.custom_palette, low, high)
+    return lut, low, 1.0 / (high - low)
+
+
+def _floor_mode(floor):
+    return 1 if floor.mode == "ocean" else (2 if floor.mode == "transparent" else 0)
+
+
+def _coast_distance(sea_mask, shape, floor_mode_int):
+    if floor_mode_int == 1 and sea_mask.any():
+        return cv2.distanceTransform(sea_mask.astype(np.uint8), cv2.DIST_L2, 3)
+    return np.zeros(shape, dtype=np.float32)
+
+
+def _overlay_inputs(style, overlay_rgb, overlay_alpha):
+    enabled = overlay_rgb is not None and overlay_alpha is not None and style.overlay_opacity > 0.0
+    rgb = overlay_rgb if enabled else np.empty((1, 1, 3), dtype=np.float32)
+    alpha = overlay_alpha if enabled else np.empty((1, 1), dtype=np.float32)
+    return enabled, rgb, alpha
 
 
 def auto_sun_tint_linear(el_deg: float) -> Tuple[float, float, float]:
@@ -578,137 +710,86 @@ def _tonemap_to_uint16_bgra(hdr: np.ndarray, alpha: np.ndarray, has_alpha: bool,
 # Public Composition & Export Functions
 # ---------------------------------------------------------------------------
 
-def shade_terrain(
-    elev_core: np.ndarray,
-    normals_core: np.ndarray,
-    sun_vis_core: np.ndarray,
-    sky_core: np.ndarray,
-    bounce_core: np.ndarray,
-    micro_ao_core: np.ndarray,
-    water_core: np.ndarray,
-    valid_core: np.ndarray,
-    lat: float,
-    light: LightConfig,
-    style: StyleConfig,
-    floor: FloorConfig,
-    overlay_rgb: Optional[np.ndarray] = None,
-    overlay_alpha: Optional[np.ndarray] = None,
-) -> Tuple[np.ndarray, np.ndarray]:
-    """Compute linear HDR RGB float32 (H, W, 3) and land/floor mask (H, W) bool."""
-    # Pixels that belong to the Floor / Ocean plane:
-    # - Always nodata / framing padding (~valid_core)
-    # - Plus sea-level pixels (elev <= 0) if water_enabled or ocean mode is active
-    use_sea = bool(style.water_enabled or floor.mode == "ocean")
-    is_sea_mask = (~valid_core) | (water_core if use_sea else np.zeros_like(valid_core, dtype=bool))
-    land_mask = ~is_sea_mask
+def shade_terrain(inputs: ShadeTerrainInput) -> Tuple[np.ndarray, np.ndarray]:
+    """Compute linear HDR RGB and the corresponding sea/floor mask."""
+    context = _prepare_shade_context(inputs)
+    hdr = _shade_linear_pbr_nb(*_kernel_arguments(context))
+    return hdr, context.sea_mask
 
-    # Fast subsampled percentiles on actual landmass
-    step = max(1, max(elev_core.shape) // 512)
-    e_s = elev_core[::step, ::step]
-    l_s = land_mask[::step, ::step]
-    vals = e_s[l_s] if l_s.any() else e_s.ravel()
-    p2, p98 = np.percentile(vals, [2.0, 98.0])
-    inv_span = 1.0 / max(float(p98 - p2), 1.0)
 
-    # Light direction vector
-    az = math.radians(light.azimuth)
-    el = math.radians(light.elevation)
-    lx = math.sin(az) * math.cos(el)
-    ly = math.cos(az) * math.cos(el)
-    lz = math.sin(el)
-
-    # Physical sun & sky colors in linear space
-    sr, sg, sb = auto_sun_tint_linear(light.elevation) if light.sun_color_auto else hex_to_linear(light.sun_tint)
-    sun_r, sun_g, sun_b = sr * light.sun_intensity, sg * light.sun_intensity, sb * light.sun_intensity
-    kr, kg, kb = hex_to_linear(light.sky_tint)
-    sky_r, sky_g, sky_b = kr * light.sky_intensity, kg * light.sky_intensity, kb * light.sky_intensity
-
-    # Distance from coastline for PBR ocean bathymetry & foam (only computed when needed!)
-    floor_mode_int = 1 if floor.mode == "ocean" else (2 if floor.mode == "transparent" else 0)
-    if floor_mode_int == 1 and is_sea_mask.any():
-        coast_dist = cv2.distanceTransform(is_sea_mask.astype(np.uint8), cv2.DIST_L2, 3)
-    else:
-        coast_dist = np.zeros(elev_core.shape, dtype=np.float32)
-
-    fl_r, fl_g, fl_b = hex_to_linear(floor.color)
-    od_r, od_g, od_b = hex_to_linear(floor.ocean_deep)
-    os_r, os_g, os_b = hex_to_linear(floor.ocean_shallow)
-
-    # Snowline by latitude or top range of DEM
-    lat_abs = abs(float(lat))
-    snowline_lat = float(np.interp(lat_abs, [0, 20, 35, 45, 55, 90], [4900, 5200, 3500, 2200, 1100, 700]))
-    snowline_m = min(snowline_lat, float(p2) + (float(p98) - float(p2)) * (0.92 - 0.38 * style.snow))
-
-    # Rayleigh aerial perspective color (warmer amber tint at low sunset elevation!)
-    low_sun = max(0.0, min(1.0, 1.0 - (light.elevation - 5.0) / 30.0))
-    atmo_r = 0.28 + 0.24 * low_sun
-    atmo_g = 0.38 + 0.06 * low_sun
-    atmo_b = 0.54 - 0.08 * low_sun
-
-    has_ov = overlay_rgb is not None and overlay_alpha is not None and style.overlay_opacity > 0.0
-    ov_rgb = overlay_rgb if has_ov else np.empty((1, 1, 3), dtype=np.float32)
-    ov_a = overlay_alpha if has_ov else np.empty((1, 1), dtype=np.float32)
-
-    lut = palette_lut_linear(style.palette)
-    exp_mul = (2.0 ** light.exposure) * 1.48
-
-    hdr = _shade_linear_pbr_nb(
-        np.ascontiguousarray(elev_core, np.float32),
-        np.ascontiguousarray(normals_core, np.float32),
-        np.ascontiguousarray(sun_vis_core, np.float32),
-        np.ascontiguousarray(sky_core, np.float32),
-        np.ascontiguousarray(bounce_core, np.float32),
-        np.ascontiguousarray(micro_ao_core, np.float32),
-        np.ascontiguousarray(is_sea_mask, bool),
-        np.ascontiguousarray(valid_core, bool),
-        np.ascontiguousarray(coast_dist, np.float32),
-        lut,
-        ov_rgb,
-        ov_a,
-        has_ov,
-        np.float32(style.overlay_opacity),
-        np.float32(style.overlay_saturation),
-        np.float32(p2),
-        np.float32(inv_span),
-        np.float32(lx),
-        np.float32(ly),
-        np.float32(lz),
-        np.float32(sun_r),
-        np.float32(sun_g),
-        np.float32(sun_b),
-        np.float32(sky_r),
-        np.float32(sky_g),
-        np.float32(sky_b),
-        np.float32(light.bounce_intensity),
-        np.float32(light.ambient_occlusion),
-        np.float32(light.shadow_strength),
-        np.float32(light.shadow_lift),
-        np.float32(light.alpenglow),
-        np.float32(light.roughness),
-        np.float32(exp_mul),
-        floor_mode_int,
-        np.float32(fl_r),
-        np.float32(fl_g),
-        np.float32(fl_b),
-        np.float32(od_r),
-        np.float32(od_g),
-        np.float32(od_b),
-        np.float32(os_r),
-        np.float32(os_g),
-        np.float32(os_b),
-        np.float32(floor.wave_strength),
-        np.float32(floor.wave_scale),
-        np.float32(floor.sun_glint),
-        np.float32(floor.sky_reflect),
-        np.float32(floor.coast_foam),
-        np.float32(style.snow),
-        np.float32(snowline_m),
-        np.float32(style.aerial_depth),
-        np.float32(atmo_r),
-        np.float32(atmo_g),
-        np.float32(atmo_b),
+def _prepare_shade_context(inputs):
+    sea_mask, land_mask = _sea_mask(inputs.water, inputs.valid, inputs.style, inputs.floor)
+    low, high, inverse = _terrain_percentiles(inputs.elev, land_mask)
+    lut, low, inverse = _palette_values(inputs.style, inputs.elev, inputs.valid, (low, high, inverse))
+    floor_mode = _floor_mode(inputs.floor)
+    coast = _coast_distance(sea_mask, inputs.elev.shape, floor_mode)
+    return _ShadeContext(
+        arrays=_terrain_arrays(inputs, sea_mask, coast),
+        palette=(lut, np.float32(low), np.float32(inverse)),
+        overlay=_overlay_parameters(inputs),
+        lighting=_lighting_parameters(inputs.light),
+        surface=_surface_parameters(inputs.floor, floor_mode),
+        terrain=_terrain_parameters(inputs, low, high),
+        sea_mask=sea_mask,
     )
-    return hdr, is_sea_mask
+
+
+def _terrain_arrays(inputs, sea_mask, coast):
+    return (
+        np.ascontiguousarray(inputs.elev, np.float32),
+        np.ascontiguousarray(inputs.normals, np.float32),
+        np.ascontiguousarray(inputs.sun_visibility, np.float32),
+        np.ascontiguousarray(inputs.sky, np.float32),
+        np.ascontiguousarray(inputs.bounce, np.float32),
+        np.ascontiguousarray(inputs.micro_ao, np.float32),
+        np.ascontiguousarray(sea_mask, bool),
+        np.ascontiguousarray(inputs.valid, bool),
+        np.ascontiguousarray(coast, np.float32),
+    )
+
+
+def _overlay_parameters(inputs):
+    enabled, rgb, alpha = _overlay_inputs(inputs.style, inputs.overlay_rgb, inputs.overlay_alpha)
+    return (rgb, alpha, enabled, np.float32(inputs.style.overlay_opacity),
+            np.float32(inputs.style.overlay_saturation))
+
+
+def _lighting_parameters(light):
+    azimuth, elevation = math.radians(light.azimuth), math.radians(light.elevation)
+    lx, ly, lz = math.sin(azimuth) * math.cos(elevation), math.cos(azimuth) * math.cos(elevation), math.sin(elevation)
+    sr, sg, sb = auto_sun_tint_linear(light.elevation) if light.sun_color_auto else hex_to_linear(light.sun_tint)
+    sun = (sr * light.sun_intensity, sg * light.sun_intensity, sb * light.sun_intensity)
+    sky = tuple(value * light.sky_intensity for value in hex_to_linear(light.sky_tint))
+    exposure = (2.0 ** light.exposure) * 1.48
+    values = (lx, ly, lz, *sun, *sky, light.bounce_intensity, light.ambient_occlusion,
+              light.shadow_strength, light.shadow_lift, light.alpenglow, light.roughness, exposure)
+    return tuple(np.float32(value) for value in values)
+
+
+def _surface_parameters(floor, floor_mode):
+    colors = tuple(hex_to_linear(color) for color in (floor.color, floor.ocean_deep, floor.ocean_shallow))
+    values = (floor_mode, *colors[0], *colors[1], *colors[2], floor.wave_strength,
+              floor.wave_scale, floor.sun_glint, floor.sky_reflect, floor.coast_foam)
+    return (values[0], *(np.float32(value) for value in values[1:]))
+
+
+def _terrain_parameters(inputs, low, high):
+    style, light = inputs.style, inputs.light
+    latitude = abs(float(inputs.latitude))
+    snowline_lat = float(np.interp(latitude, [0, 20, 35, 45, 55, 90], [4900, 5200, 3500, 2200, 1100, 700]))
+    snowline = min(snowline_lat, low + (high - low) * (0.92 - 0.38 * style.snow))
+    low_sun = max(0.0, min(1.0, 1.0 - (light.elevation - 5.0) / 30.0))
+    atmosphere = (0.28 + 0.24 * low_sun, 0.38 + 0.06 * low_sun, 0.54 - 0.08 * low_sun)
+    return (np.float32(style.snow), np.float32(snowline), np.float32(style.aerial_depth),
+            *(np.float32(value) for value in atmosphere))
+
+
+def _kernel_arguments(context):
+    lut, low, inverse = context.palette
+    rgb, alpha, enabled, opacity, saturation = context.overlay
+    surface = (opacity, saturation, low, inverse)
+    return (context.arrays + (lut, rgb, alpha, enabled) + surface + context.lighting
+            + context.surface + context.terrain)
 
 
 def _inject_png_dpi(png_bytes: bytes, dpi: int) -> bytes:
@@ -721,50 +802,50 @@ def _inject_png_dpi(png_bytes: bytes, dpi: int) -> bytes:
     return png_bytes[:33] + chunk + png_bytes[33:]
 
 
-def encode_image(
-    hdr_rgb: np.ndarray,
-    tonemap: str = "agx",
-    bit_depth: int = 8,
-    dpi: int = 300,
-    fmt: str = "png",
-    fast_compress: bool = False,
-    alpha: Optional[np.ndarray] = None,
-) -> bytes:
+def encode_image(hdr_rgb: np.ndarray, options: ImageEncodingOptions = ImageEncodingOptions()) -> bytes:
     """Tone-map HDR linear RGB(A) and encode to lossless PNG (8/16-bit) or preview JPEG."""
-    mode = 0 if tonemap == "agx" else (1 if tonemap == "aces" else 2)
+    tonemap, bit_depth, dpi, fmt = options.tonemap, options.bit_depth, options.dpi, options.fmt
+    fast_compress, alpha, overlay_rgba = options.fast_compress, options.alpha, options.overlay_rgba
     has_alpha = alpha is not None
-    a_arr = np.ascontiguousarray(alpha, np.float32) if has_alpha else np.empty((1, 1), np.float32)
 
     if fmt == "jpg" and not has_alpha:
-        bgr8 = _tonemap_to_uint8_bgra(hdr_rgb, a_arr, False, mode)
+        bgr8 = tonemap_to_bgra(hdr_rgb, tonemap, 8, alpha)
+        if overlay_rgba is not None:
+            bgr8 = composite_rgba_overlay(bgr8, overlay_rgba)
         ok, buf = cv2.imencode(".jpg", bgr8, [cv2.IMWRITE_JPEG_QUALITY, 94])
         if not ok:
             raise RuntimeError("Falha ao codificar JPEG")
         return buf.tobytes()
 
     level = 1 if fast_compress else 3
-    if bit_depth == 16 and fmt == "png":
-        bgra16 = _tonemap_to_uint16_bgra(hdr_rgb, a_arr, has_alpha, mode)
-        ok, buf = cv2.imencode(".png", bgra16, [cv2.IMWRITE_PNG_COMPRESSION, level])
-    else:
-        bgra8 = _tonemap_to_uint8_bgra(hdr_rgb, a_arr, has_alpha, mode)
-        ok, buf = cv2.imencode(".png", bgra8, [cv2.IMWRITE_PNG_COMPRESSION, level])
+    pixels = tonemap_to_bgra(hdr_rgb, tonemap, bit_depth, alpha)
+    if overlay_rgba is not None:
+        pixels = composite_rgba_overlay(pixels, overlay_rgba)
+    ok, buf = cv2.imencode(".png", pixels, [cv2.IMWRITE_PNG_COMPRESSION, level])
     if not ok:
         raise RuntimeError("Falha ao codificar PNG")
     return _inject_png_dpi(buf.tobytes(), dpi)
 
 
-def save_image(
-    path: str | Path,
+def tonemap_to_bgra(
     hdr_rgb: np.ndarray,
     tonemap: str = "agx",
     bit_depth: int = 8,
-    dpi: int = 300,
     alpha: Optional[np.ndarray] = None,
-) -> Path:
+) -> np.ndarray:
+    """Return tone-mapped BGRA/BGR pixels shared by PNG and GeoTIFF outputs."""
+    mode = 0 if tonemap == "agx" else (1 if tonemap == "aces" else 2)
+    has_alpha = alpha is not None
+    a_arr = np.ascontiguousarray(alpha, np.float32) if has_alpha else np.empty((1, 1), np.float32)
+    if bit_depth == 16:
+        return _tonemap_to_uint16_bgra(hdr_rgb, a_arr, has_alpha, mode)
+    return _tonemap_to_uint8_bgra(hdr_rgb, a_arr, has_alpha, mode)
+
+
+def save_image(path: str | Path, hdr_rgb: np.ndarray, options: ImageEncodingOptions) -> Path:
     dest = Path(path)
     dest.parent.mkdir(parents=True, exist_ok=True)
-    data = encode_image(hdr_rgb, tonemap=tonemap, bit_depth=bit_depth, dpi=dpi, fmt="png", alpha=alpha)
+    data = encode_image(hdr_rgb, options)
     tmp = dest.with_name(f"{dest.name}.tmp")
     tmp.write_bytes(data)
     tmp.replace(dest)
@@ -777,6 +858,8 @@ def warmup_shader() -> None:
     n[:, :, 2] = 1.0
     v = np.ones((16, 16), dtype=bool)
     w = np.zeros((16, 16), dtype=bool)
-    hdr, _ = shade_terrain(z, n, z, z, z, z, w, v, -22.5, LightConfig(), StyleConfig(), FloorConfig(mode="ocean"))
-    _ = encode_image(hdr, tonemap="agx", bit_depth=8, fmt="jpg")
-    _ = encode_image(hdr, tonemap="agx", bit_depth=8, fmt="png", alpha=np.ones((16, 16), np.float32), fast_compress=True)
+    inputs = ShadeTerrainInput(z, n, z, z, z, z, w, v, -22.5,
+                               LightConfig(), StyleConfig(), FloorConfig(mode="ocean"))
+    hdr, _ = shade_terrain(inputs)
+    _ = encode_image(hdr, ImageEncodingOptions(fmt="jpg"))
+    _ = encode_image(hdr, ImageEncodingOptions(alpha=np.ones((16, 16), np.float32), fast_compress=True))

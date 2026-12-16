@@ -6,6 +6,8 @@ import logging
 import math
 import os
 import random
+from itertools import islice
+from statistics import median
 import threading
 import time
 import uuid
@@ -18,11 +20,13 @@ import cv2
 import numpy as np
 import numba as nb
 import requests
+from affine import Affine
 from PIL import Image
 from requests.adapters import HTTPAdapter
 
 from . import VERSION
-from .config import APP_HOME, ASPECT_RATIOS, DemConfig
+from .config import APP_HOME, ASPECT_RATIOS, LONG_SIDE_MAX, LONG_SIDE_MIN, DemConfig
+from .spatial import SpatialReference, crop_reference, pad_reference, resize_reference
 
 logger = logging.getLogger("toporender")
 
@@ -32,6 +36,7 @@ MAX_TILES = 1024
 EARTH_MPP_Z0 = 156543.03392
 TERRARIUM_URL = "https://s3.amazonaws.com/elevation-tiles-prod/terrarium/{z}/{x}/{y}.png"
 MARGIN_FRAC = 0.06
+WEB_MERCATOR_HALF_EXTENT = 20037508.342789244
 
 _SESSION_LOCK = threading.Lock()
 _SESSION: Optional[requests.Session] = None
@@ -49,11 +54,40 @@ class DemGrid:
     ay: float = 1.0                  # pixel Y aspect factor
     lat: float = -22.5               # center latitude (degrees)
     source: str = "demo"
+    spatial_ref: Optional[SpatialReference] = None
+    source_valid: Optional[np.ndarray] = None
+
+    def __post_init__(self) -> None:
+        if self.source_valid is None:
+            object.__setattr__(self, "source_valid", self.valid)
 
     @property
     def core_shape(self) -> Tuple[int, int]:
         r0, r1, c0, c1 = self.core
         return (r1 - r0, c1 - c0)
+
+
+@dataclass(frozen=True)
+class TileEstimate:
+    zoom: int
+    tile_count: int
+    estimated_bytes: Optional[int]
+    downloadable: bool
+
+
+@dataclass(frozen=True)
+class _TilePlan:
+    zoom: int
+    pixels: Tuple[float, float, float, float]
+    expanded: Tuple[float, float, float, float]
+    tiles: Tuple[int, int, int, int]
+    size: Tuple[int, int]
+    scale: Tuple[float, float]
+
+    @property
+    def tile_count(self) -> int:
+        tx0, ty0, tx1, ty1 = self.tiles
+        return (tx1 - tx0 + 1) * (ty1 - ty0 + 1)
 
 
 # ---------------------------------------------------------------------------
@@ -230,6 +264,109 @@ def _meters_per_pixel(lat: float, z: int) -> float:
     return EARTH_MPP_Z0 * math.cos(math.radians(lat)) / (2 ** z)
 
 
+def _validate_tile_request(bbox, long_side: int) -> Tuple[float, float, float, float]:
+    _validate_tile_resolution(long_side)
+    if not isinstance(bbox, (tuple, list)) or len(bbox) != 4:
+        raise ValueError("Área ou resolução inválida para Terrarium")
+    west, south, east, north = _tile_bbox_values(bbox)
+    if not (-180 <= west < east <= 180 and -85 <= south < north <= 85):
+        raise ValueError("Área inválida: use oeste < leste e sul < norte dentro de ±85°")
+    return west, south, east, north
+
+
+def _validate_tile_resolution(long_side):
+    if isinstance(long_side, bool) or not isinstance(long_side, int):
+        raise ValueError("Resolução inválida para estimar tiles")
+    if not LONG_SIDE_MIN <= long_side <= LONG_SIDE_MAX:
+        raise ValueError("Área ou resolução inválida para Terrarium")
+
+
+def _tile_bbox_values(bbox):
+    try:
+        values = tuple(float(value) for value in bbox)
+    except (TypeError, ValueError) as exc:
+        raise ValueError("Coordenadas inválidas para Terrarium") from exc
+    if not all(math.isfinite(value) for value in values):
+        raise ValueError("Coordenadas inválidas para Terrarium")
+    return values
+
+
+def _terrarium_tile_plan(bbox, long_side: int) -> _TilePlan:
+    west, south, east, north = _validate_tile_request(bbox, long_side)
+    zoom = MAX_ZOOM
+    for candidate in range(MAX_ZOOM + 1):
+        x0, y0 = _lonlat_to_pixel(west, north, candidate)
+        x1, y1 = _lonlat_to_pixel(east, south, candidate)
+        if max(x1 - x0, y1 - y0) >= long_side:
+            zoom = candidate
+            break
+    x0, y0 = _lonlat_to_pixel(west, north, zoom)
+    x1, y1 = _lonlat_to_pixel(east, south, zoom)
+    dx, dy = max(x1 - x0, 1e-6), max(y1 - y0, 1e-6)
+    width, height = ((long_side, max(16, int(round(long_side * dy / dx)))) if dx >= dy
+                     else (max(16, int(round(long_side * dx / dy))), long_side))
+    sx, sy = width / dx, height / dy
+    margin = int(math.ceil(MARGIN_FRAC * max(width, height)))
+    limit = float(TILE_SIZE * (2 ** zoom))
+    xs0, xs1 = max(0.0, x0 - margin / sx), min(limit, x1 + margin / sx)
+    ys0, ys1 = max(0.0, y0 - margin / sy), min(limit, y1 + margin / sy)
+    tx0, tx1 = int(xs0 // TILE_SIZE), int((xs1 - 1e-9) // TILE_SIZE)
+    ty0, ty1 = int(ys0 // TILE_SIZE), int((ys1 - 1e-9) // TILE_SIZE)
+    return _TilePlan(zoom, (x0, y0, x1, y1), (xs0, ys0, xs1, ys1),
+                     (tx0, ty0, tx1, ty1), (width, height), (sx, sy))
+
+
+def _cached_tile_samples(zoom: Optional[int]) -> list[int]:
+    root = APP_HOME / "tiles"
+    if root.is_symlink() or not root.is_dir():
+        return []
+    search = (root / str(zoom)).glob("*/*.png") if zoom is not None else root.glob("*/*/*.png")
+    limit = 128 if zoom is not None else 512
+    sizes = []
+    for path in islice(search, limit):
+        if path.is_symlink() or not path.is_file() or not _valid_tile(path):
+            continue
+        sizes.append(path.stat().st_size)
+    return sizes
+
+
+def estimate_terrarium_tiles(
+    bbox: Tuple[float, float, float, float],
+    long_side: int,
+) -> TileEstimate:
+    """Estimate the loader's tile count and storage from bounded cache samples."""
+    plan = _terrarium_tile_plan(bbox, long_side)
+    samples = _cached_tile_samples(plan.zoom) or _cached_tile_samples(None)
+    estimated = int(math.ceil(median(samples) * plan.tile_count)) if samples else None
+    return TileEstimate(plan.zoom, plan.tile_count, estimated, plan.tile_count <= MAX_TILES)
+
+
+def _terrarium_relief_rgb(elevation: np.ndarray) -> np.ndarray:
+    ramp = np.clip((elevation + np.float32(120.0)) / np.float32(5200.0), 0.0, 1.0)
+    stops = np.array([0.0, 0.18, 0.42, 0.68, 0.88, 1.0], dtype=np.float32)
+    colors = np.array([[34, 72, 55], [78, 112, 72], [143, 145, 100],
+                       [172, 157, 123], [214, 203, 179], [244, 241, 232]], dtype=np.float32)
+    base = np.stack([np.interp(ramp, stops, colors[:, channel]) for channel in range(3)], axis=2)
+    dy, dx = np.gradient(elevation)
+    norm = np.sqrt(dx * dx + dy * dy + np.float32(120.0 ** 2))
+    illumination = np.clip((-(dx + dy) * np.float32(0.45) + np.float32(120.0)) / norm, -1.0, 1.0)
+    shade = np.clip(np.float32(0.68) + np.float32(0.32) * illumination, 0.42, 1.0)
+    return np.ascontiguousarray(np.clip(base * shade[:, :, None], 0, 255), dtype=np.uint8)
+
+
+def terrarium_preview_tile(z: int, x: int, y: int) -> bytes:
+    """Return a bounded, shaded RGB PNG for one Terrarium cache tile."""
+    if min(z, x, y) < 0 or z > MAX_ZOOM or max(x, y) >= 2 ** z:
+        raise ValueError("Coordenada de tile fora dos limites")
+    from io import BytesIO
+
+    path = _download_tile(z, x, y)
+    preview = Image.fromarray(_terrarium_relief_rgb(_decode_terrarium(path)))
+    encoded = BytesIO()
+    preview.save(encoded, format="PNG", optimize=True)
+    return encoded.getvalue()
+
+
 def _get_session() -> requests.Session:
     global _SESSION
     with _SESSION_LOCK:
@@ -294,35 +431,15 @@ def _decode_terrarium(path: Path) -> np.ndarray:
 
 def load_terrarium_dem(bbox: Tuple[float, float, float, float], long_side: int) -> DemGrid:
     """Download/load cached Terrarium tiles for bbox and build crisp DemGrid."""
-    west, south, east, north = bbox
-    # Choose zoom whose native pixels cover long_side without exceeding MAX_TILES
-    chosen_z = MAX_ZOOM
-    for z in range(MAX_ZOOM + 1):
-        x0, y0 = _lonlat_to_pixel(west, north, z)
-        x1, y1 = _lonlat_to_pixel(east, south, z)
-        if max(x1 - x0, y1 - y0) >= long_side:
-            chosen_z = z
-            break
-
-    while chosen_z > 0:
-        x0, y0 = _lonlat_to_pixel(west, north, chosen_z)
-        x1, y1 = _lonlat_to_pixel(east, south, chosen_z)
-        dx, dy = max(x1 - x0, 1e-6), max(y1 - y0, 1e-6)
-        if dx >= dy:
-            W, H = int(long_side), max(16, int(round(long_side * dy / dx)))
-        else:
-            W, H = max(16, int(round(long_side * dx / dy))), int(long_side)
-        sx, sy = W / dx, H / dy
-        M = int(math.ceil(MARGIN_FRAC * max(W, H)))
-        lim = float(TILE_SIZE * (2 ** chosen_z))
-        xs0, xs1 = max(0.0, x0 - M / sx), min(lim, x1 + M / sx)
-        ys0, ys1 = max(0.0, y0 - M / sy), min(lim, y1 + M / sy)
-        tx0, tx1 = int(math.floor(xs0 / TILE_SIZE)), int(math.floor((xs1 - 1e-9) / TILE_SIZE))
-        ty0, ty1 = int(math.floor(ys0 / TILE_SIZE)), int(math.floor((ys1 - 1e-9) / TILE_SIZE))
-        if (tx1 - tx0 + 1) * (ty1 - ty0 + 1) <= MAX_TILES:
-            break
-        chosen_z -= 1
-
+    plan = _terrarium_tile_plan(bbox, long_side)
+    if plan.tile_count > MAX_TILES:
+        raise ValueError("Área excede o limite de tiles; reduza a área ou a resolução")
+    chosen_z = plan.zoom
+    x0, y0, x1, y1 = plan.pixels
+    xs0, ys0, xs1, ys1 = plan.expanded
+    tx0, ty0, tx1, ty1 = plan.tiles
+    W, H = plan.size
+    sx, sy = plan.scale
     tiles = [(chosen_z, tx, ty) for ty in range(ty0, ty1 + 1) for tx in range(tx0, tx1 + 1)]
     with ThreadPoolExecutor(max_workers=10) as pool:
         paths = list(pool.map(lambda t: _download_tile(*t), tiles))
@@ -347,8 +464,13 @@ def load_terrarium_dem(bbox: Tuple[float, float, float, float], long_side: int) 
         Image.fromarray(mosaic, mode="F").resize((full_w, full_h), resample, box=box),
         dtype=np.float32,
     )
-    lat_c = 0.5 * (south + north)
+    lat_c = 0.5 * (float(bbox[1]) + float(bbox[3]))
     mpp = _meters_per_pixel(lat_c, chosen_z) / sx
+    world_resolution = (2.0 * WEB_MERCATOR_HALF_EXTENT) / (TILE_SIZE * 2 ** chosen_z)
+    transform = Affine(world_resolution * (xs1 - xs0) / full_w, 0.0,
+                       -WEB_MERCATOR_HALF_EXTENT + xs0 * world_resolution,
+                       0.0, -world_resolution * (ys1 - ys0) / full_h,
+                       WEB_MERCATOR_HALF_EXTENT - ys0 * world_resolution)
     return DemGrid(
         elev=np.ascontiguousarray(elev, dtype=np.float32),
         valid=np.ones((full_h, full_w), dtype=bool),
@@ -358,6 +480,7 @@ def load_terrarium_dem(bbox: Tuple[float, float, float, float], long_side: int) 
         ay=1.0,
         lat=lat_c,
         source="terrarium",
+        spatial_ref=SpatialReference("EPSG:3857", transform, full_w, full_h),
     )
 
 
@@ -412,26 +535,66 @@ def _repair_internal_nodata_holes(elev: np.ndarray, valid: np.ndarray) -> Tuple[
     return np.ascontiguousarray(repaired, np.float32), np.ascontiguousarray(new_valid, bool)
 
 
-def _trim_outer_nodata(elev: np.ndarray, valid: np.ndarray) -> Tuple[np.ndarray, np.ndarray]:
+_FrameState = Tuple[np.ndarray, np.ndarray, np.ndarray, Optional[SpatialReference]]
+
+
+def _crop_frame(state: _FrameState, window: Tuple[int, int, int, int]) -> _FrameState:
+    elev, valid, source_valid, reference = state
+    y0, x0, height, width = window
+    slices = np.s_[y0:y0 + height, x0:x0 + width]
+    cropped_ref = crop_reference(reference, y0, x0, height, width) if reference else None
+    return tuple(np.ascontiguousarray(item[slices]) for item in (elev, valid, source_valid)) + (cropped_ref,)
+
+
+def _trim_outer_nodata(state: _FrameState) -> _FrameState:
     """Crop away arbitrary empty outer nodata borders baked into the source GeoTIFF."""
+    elev, valid, _, _ = state
     if valid.all() or not valid.any():
-        return elev, valid
+        return state
     ys, xs = np.where(valid)
     y0, y1 = int(ys.min()), int(ys.max()) + 1
     x0, x1 = int(xs.min()), int(xs.max()) + 1
     if (y1 - y0) >= 8 and (x1 - x0) >= 8:
-        return np.ascontiguousarray(elev[y0:y1, x0:x1], np.float32), np.ascontiguousarray(valid[y0:y1, x0:x1], bool)
-    return elev, valid
+        return _crop_frame(state, (y0, x0, y1 - y0, x1 - x0))
+    return state
+
+
+def _pad_frame(state: _FrameState, edges: Tuple[int, int, int, int]) -> _FrameState:
+    elev, valid, source_valid, reference = state
+    top, left, bottom, right = edges
+    pads = ((top, bottom), (left, right))
+    h, w = elev.shape
+    new_ref = pad_reference(reference, top, left, w + left + right, h + top + bottom) if reference else None
+    return (
+        np.ascontiguousarray(np.pad(elev, pads, constant_values=np.float32(0.0)), np.float32),
+        np.ascontiguousarray(np.pad(valid, pads, constant_values=False), bool),
+        np.ascontiguousarray(np.pad(source_valid, pads, constant_values=False), bool),
+        new_ref,
+    )
+
+
+def _resize_frame(state: _FrameState, width: int, height: int) -> _FrameState:
+    elev, valid, source_valid, reference = state
+    valid_f = valid.astype(np.float32)
+    num = cv2.resize(elev * valid_f, (width, height), interpolation=cv2.INTER_AREA)
+    den = cv2.resize(valid_f, (width, height), interpolation=cv2.INTER_AREA)
+    source_ratio = cv2.resize(source_valid.astype(np.float32), (width, height), interpolation=cv2.INTER_AREA)
+    new_valid = den >= np.float32(0.5)
+    new_source = source_ratio >= np.float32(1.0 - 1e-6)
+    new_elev = np.where(new_valid, num / np.maximum(den, np.float32(1e-4)), np.float32(0.0))
+    new_ref = resize_reference(reference, width, height) if reference else None
+    return (np.ascontiguousarray(new_elev, np.float32), np.ascontiguousarray(new_valid),
+            np.ascontiguousarray(new_source), new_ref)
 
 
 def _apply_framing(
-    elev: np.ndarray,
-    valid: np.ndarray,
+    state: _FrameState,
     long_side: int,
     aspect_ratio: str = "free",
     padding: float = 0.0,
-) -> Tuple[np.ndarray, np.ndarray, float]:
+) -> Tuple[_FrameState, float]:
     """Center the terrain on a user-sized floor/ocean matching aspect_ratio & padding (0..120%)."""
+    elev, _, _, _ = state
     h, w = elev.shape
     target_ar = ASPECT_RATIOS.get(aspect_ratio)
     pad_frac = max(0.0, min(1.20, float(padding)))
@@ -439,8 +602,8 @@ def _apply_framing(
     # 1) Add user-controlled ocean/floor expansion around the trimmed DEM
     if pad_frac > 1e-4:
         pm = max(1, int(round(max(h, w) * pad_frac * 0.5)))
-        elev = np.pad(elev, ((pm, pm), (pm, pm)), mode="constant", constant_values=np.float32(0.0))
-        valid = np.pad(valid, ((pm, pm), (pm, pm)), mode="constant", constant_values=False)
+        state = _pad_frame(state, (pm, pm, pm, pm))
+        elev = state[0]
         h, w = elev.shape
 
     # 2) Pad width or height symmetrically with floor (valid=False, elev=0) to match exact aspect ratio
@@ -451,16 +614,14 @@ def _apply_framing(
             extra = max(0, new_w - w)
             pl = extra // 2
             pr = extra - pl
-            elev = np.pad(elev, ((0, 0), (pl, pr)), mode="constant", constant_values=np.float32(0.0))
-            valid = np.pad(valid, ((0, 0), (pl, pr)), mode="constant", constant_values=False)
+            state = _pad_frame(state, (0, pl, 0, pr))
         elif cur_ar > target_ar + 1e-3:
             new_h = int(round(w / target_ar))
             extra = max(0, new_h - h)
             pt = extra // 2
             pb = extra - pt
-            elev = np.pad(elev, ((pt, pb), (0, 0)), mode="constant", constant_values=np.float32(0.0))
-            valid = np.pad(valid, ((pt, pb), (0, 0)), mode="constant", constant_values=False)
-        h, w = elev.shape
+            state = _pad_frame(state, (pt, 0, pb, 0))
+        h, w = state[0].shape
 
     # 3) Rescale cleanly so final canvas matches long_side without floor bleeding into land
     cur_long = max(h, w)
@@ -469,21 +630,20 @@ def _apply_framing(
         scale = float(long_side) / float(cur_long)
         nh = max(16, int(round(h * scale)))
         nw = max(16, int(round(w * scale)))
-        v_f = valid.astype(np.float32)
-        num = cv2.resize(elev * v_f, (nw, nh), interpolation=cv2.INTER_AREA)
-        den = cv2.resize(v_f, (nw, nh), interpolation=cv2.INTER_AREA)
-        valid = den >= np.float32(0.5)
-        elev = np.where(valid, num / np.maximum(den, np.float32(1e-4)), np.float32(0.0)).astype(np.float32)
+        state = _resize_frame(state, nw, nh)
 
-    return np.ascontiguousarray(elev, np.float32), np.ascontiguousarray(valid, bool), scale
+    return state, scale
 
 
-def _pad_shadow_margin(elev: np.ndarray, valid: np.ndarray) -> Tuple[np.ndarray, np.ndarray, Tuple[int, int, int, int]]:
+def _pad_shadow_margin(state: _FrameState) -> Tuple[_FrameState, Tuple[int, int, int, int]]:
+    elev, valid, source_valid, reference = state
     h, w = elev.shape
     m = max(6, int(round(MARGIN_FRAC * max(h, w))))
     e_pad = np.ascontiguousarray(np.pad(elev, ((m, m), (m, m)), mode="edge"), dtype=np.float32)
     v_pad = np.ascontiguousarray(np.pad(valid, ((m, m), (m, m)), mode="edge"), dtype=bool)
-    return e_pad, v_pad, (m, m + h, m, m + w)
+    s_pad = np.ascontiguousarray(np.pad(source_valid, ((m, m), (m, m)), constant_values=False), dtype=bool)
+    ref_pad = pad_reference(reference, m, m, w + 2 * m, h + 2 * m) if reference else None
+    return (e_pad, v_pad, s_pad, ref_pad), (m, m + h, m, m + w)
 
 
 def load_file_dem(
@@ -492,87 +652,97 @@ def load_file_dem(
     aspect_ratio: str = "free",
     padding: float = 0.0,
 ) -> DemGrid:
-    """Load local GeoTIFF (.tif/.tiff) or PNG heightmap at full crisp detail.
-
-    Uses GDAL/rasterio masked resampling so nodata values (e.g. 32767 or -32768
-    in HydroSHEDS/SRTM continental DEMs) NEVER contaminate coastlines and sit
-    cleanly on the flat physical floor/ocean plane (elev=0, valid=False).
-    """
+    """Load and frame a local GeoTIFF or PNG heightmap."""
     if not cfg.path:
         raise ValueError("dem.path é obrigatório quando dem.source='file'")
     path = Path(cfg.path).expanduser().resolve()
     if not path.is_file():
         raise FileNotFoundError(f"Arquivo DEM não encontrado: {path}")
+    reader = _read_geotiff if path.suffix.lower() in (".tif", ".tiff") else _read_png_dem
+    return _finish_file_dem(reader(path, cfg, long_side), path, long_side, aspect_ratio, padding)
 
-    low = path.name.lower()
-    if low.endswith((".tif", ".tiff")):
-        import rasterio
-        from rasterio.enums import Resampling
 
-        with rasterio.open(path) as src:
-            th, tw = _fit_dims(src.height, src.width, long_side)
-            resamp = Resampling.bilinear if (th < src.height or tw < src.width) else Resampling.nearest
-            # masked=True prevents nodata values (like 32767) from bleeding across coastlines!
-            masked = src.read(1, out_shape=(th, tw), resampling=resamp, masked=True)
-            valid = ~np.ma.getmaskarray(masked)
-            raw = np.ma.filled(masked, 0.0).astype(np.float32)
+def _read_geotiff(path, cfg, long_side):
+    import rasterio
 
-            if cfg.nodata is not None and math.isfinite(cfg.nodata):
-                valid &= ~np.isclose(raw, np.float32(cfg.nodata), rtol=0.0, atol=1e-4)
-            valid &= np.isfinite(raw)
+    with rasterio.open(path) as src:
+        height, width = _fit_dims(src.height, src.width, long_side)
+        raw, valid = _read_geotiff_band(src, cfg, height, width)
+        scale = cfg.scale if cfg.scale != 1.0 else (float(src.scales[0]) if src.scales and src.scales[0] else 1.0)
+        offset = cfg.offset if cfg.offset != 0.0 else (float(src.offsets[0]) if src.offsets and src.offsets[0] else 0.0)
+        elev = np.where(valid, raw * np.float32(scale) + np.float32(offset), np.float32(0.0)).astype(np.float32)
+        reference, mpp, ay, lat = _geotiff_metadata(src, cfg, width, height)
+    return elev, valid, valid.copy(), reference, mpp, 1.0, ay, lat
 
-            scale = cfg.scale if cfg.scale != 1.0 else (float(src.scales[0]) if src.scales and src.scales[0] else 1.0)
-            offset = cfg.offset if cfg.offset != 0.0 else (float(src.offsets[0]) if src.offsets and src.offsets[0] else 0.0)
-            elev = np.where(valid, raw * np.float32(scale) + np.float32(offset), np.float32(0.0)).astype(np.float32)
 
-            rx = abs(float(src.transform.a)) * (src.width / float(tw))
-            ry = abs(float(src.transform.e)) * (src.height / float(th))
-            lat = cfg.lat
-            if src.crs and src.crs.is_geographic:
-                lat = 0.5 * (src.bounds.bottom + src.bounds.top)
-                cos_lat = max(math.cos(math.radians(lat)), 0.1)
-                mpp_x = rx * 111320.0 * cos_lat
-                mpp_y = ry * 111320.0
-            else:
-                mpp_x = max(rx, 1e-3)
-                mpp_y = max(ry, 1e-3)
-            mpp = float(cfg.mpp) if cfg.mpp is not None else mpp_x
-            ax = 1.0
-            ay = float(mpp_y / max(mpp_x, 1e-6))
-    else:
-        with Image.open(path) as im:
-            raw = np.asarray(im, dtype=np.float32)
-            if raw.ndim == 3:
-                raw = raw[:, :, 0]
-        th, tw = _fit_dims(raw.shape[0], raw.shape[1], long_side)
-        if (th, tw) != raw.shape:
-            raw = cv2.resize(raw, (tw, th), interpolation=cv2.INTER_AREA)
-        valid = np.isfinite(raw)
-        if cfg.nodata is not None:
-            valid &= ~np.isclose(raw, np.float32(cfg.nodata), rtol=0.0, atol=1e-4)
-        elev = np.where(valid, raw * np.float32(cfg.scale) + np.float32(cfg.offset), np.float32(0.0)).astype(np.float32)
-        mpp = float(cfg.mpp) if cfg.mpp is not None else 30.0
-        ax, ay = 1.0, 1.0
-        lat = cfg.lat
+def _read_geotiff_band(src, cfg, height, width):
+    import rasterio
+    from rasterio.enums import Resampling
 
-    # 1) Repair internal nodata DEM glitches so zero voids appear inside the terrain
+    resampling = Resampling.bilinear if (height < src.height or width < src.width) else Resampling.nearest
+    masked = src.read(1, out_shape=(height, width), resampling=resampling, masked=True)
+    valid = ~np.ma.getmaskarray(masked)
+    raw = np.ma.filled(masked, 0.0).astype(np.float32)
+    if cfg.nodata is not None and math.isfinite(cfg.nodata):
+        valid &= ~np.isclose(raw, np.float32(cfg.nodata), rtol=0.0, atol=1e-4)
+    valid &= np.isfinite(raw)
+    return raw, valid
+
+
+def _geotiff_metadata(src, cfg, width, height):
+    rx = math.hypot(float(src.transform.a), float(src.transform.d)) * (src.width / float(width))
+    ry = math.hypot(float(src.transform.b), float(src.transform.e)) * (src.height / float(height))
+    reference = _geotiff_reference(src, width, height)
+    lat, mpp_x, mpp_y = _geotiff_resolution(src, cfg, rx, ry)
+    mpp = float(cfg.mpp) if cfg.mpp is not None else mpp_x
+    return reference, mpp, float(mpp_y / max(mpp_x, 1e-6)), lat
+
+
+def _geotiff_reference(src, width, height):
+    if not src.crs or src.transform == Affine.identity():
+        return None
+    try:
+        original = SpatialReference(src.crs.to_string(), src.transform, src.width, src.height)
+        return resize_reference(original, width, height)
+    except ValueError:
+        return None
+
+
+def _geotiff_resolution(src, cfg, rx, ry):
+    lat = cfg.lat
+    if src.crs and src.crs.is_geographic:
+        lat = 0.5 * (src.bounds.bottom + src.bounds.top)
+        cos_lat = max(math.cos(math.radians(lat)), 0.1)
+        return lat, rx * 111320.0 * cos_lat, ry * 111320.0
+    return lat, max(rx, 1e-3), max(ry, 1e-3)
+
+
+def _read_png_dem(path, cfg, long_side):
+    with Image.open(path) as image:
+        raw = np.asarray(image, dtype=np.float32)
+    if raw.ndim == 3:
+        raw = raw[:, :, 0]
+    height, width = _fit_dims(raw.shape[0], raw.shape[1], long_side)
+    if (height, width) != raw.shape:
+        raw = cv2.resize(raw, (width, height), interpolation=cv2.INTER_AREA)
+    valid = np.isfinite(raw)
+    if cfg.nodata is not None:
+        valid &= ~np.isclose(raw, np.float32(cfg.nodata), rtol=0.0, atol=1e-4)
+    elev = np.where(valid, raw * np.float32(cfg.scale) + np.float32(cfg.offset), np.float32(0.0)).astype(np.float32)
+    mpp = float(cfg.mpp) if cfg.mpp is not None else 30.0
+    return elev, valid, valid.copy(), None, mpp, 1.0, 1.0, cfg.lat
+
+
+def _finish_file_dem(loaded, path, long_side, aspect_ratio, padding):
+    elev, valid, source_valid, reference, mpp, ax, ay, lat = loaded
     elev, valid = _repair_internal_nodata_holes(elev, valid)
-    # 2) Trim arbitrary empty outer nodata margins baked into the source GeoTIFF
-    elev, valid = _trim_outer_nodata(elev, valid)
-    # 3) Apply user-chosen aspect ratio and floor/ocean expansion
-    elev, valid, frame_scale = _apply_framing(elev, valid, long_side, aspect_ratio=aspect_ratio, padding=padding)
-    mpp = mpp / max(frame_scale, 1e-6)
-    e_pad, v_pad, core = _pad_shadow_margin(elev, valid)
-    return DemGrid(
-        elev=e_pad,
-        valid=v_pad,
-        core=core,
-        mpp=mpp,
-        ax=ax,
-        ay=ay,
-        lat=lat,
-        source=f"file:{path.name}",
-    )
+    state = _trim_outer_nodata((elev, valid, source_valid, reference))
+    state, frame_scale = _apply_framing(state, long_side, aspect_ratio, padding)
+    state, core = _pad_shadow_margin(state)
+    elev, valid, source_valid, reference = state
+    return DemGrid(elev=elev, valid=valid, core=core, mpp=mpp / max(frame_scale, 1e-6),
+                   ax=ax, ay=ay, lat=lat, source=f"file:{path.name}",
+                   spatial_ref=reference, source_valid=source_valid)
 
 
 def load_dem(
@@ -587,9 +757,12 @@ def load_dem(
         if aspect_ratio == "free" and padding <= 1e-4:
             return base
         r0, r1, c0, c1 = base.core
-        ev, val, sc = _apply_framing(base.elev[r0:r1, c0:c1], base.valid[r0:r1, c0:c1], long_side, aspect_ratio, padding)
-        ep, vp, core = _pad_shadow_margin(ev, val)
-        return DemGrid(ep, vp, core, base.mpp / max(sc, 1e-6), base.ax, base.ay, base.lat, base.source)
+        state = (base.elev[r0:r1, c0:c1], base.valid[r0:r1, c0:c1], base.source_valid[r0:r1, c0:c1], None)
+        state, sc = _apply_framing(state, long_side, aspect_ratio, padding)
+        state, core = _pad_shadow_margin(state)
+        ep, vp, source_valid, spatial_ref = state
+        return DemGrid(ep, vp, core, base.mpp / max(sc, 1e-6), base.ax, base.ay, base.lat,
+                       base.source, spatial_ref, source_valid)
     if cfg.source == "terrarium":
         if cfg.bbox is None:
             raise ValueError("bbox é obrigatório para fonte Terrarium")
@@ -597,9 +770,13 @@ def load_dem(
         if aspect_ratio == "free" and padding <= 1e-4:
             return base
         r0, r1, c0, c1 = base.core
-        ev, val, sc = _apply_framing(base.elev[r0:r1, c0:c1], base.valid[r0:r1, c0:c1], long_side, aspect_ratio, padding)
-        ep, vp, core = _pad_shadow_margin(ev, val)
-        return DemGrid(ep, vp, core, base.mpp / max(sc, 1e-6), base.ax, base.ay, base.lat, base.source)
+        reference = crop_reference(base.spatial_ref, r0, c0, r1 - r0, c1 - c0) if base.spatial_ref else None
+        state = (base.elev[r0:r1, c0:c1], base.valid[r0:r1, c0:c1], base.source_valid[r0:r1, c0:c1], reference)
+        state, sc = _apply_framing(state, long_side, aspect_ratio, padding)
+        state, core = _pad_shadow_margin(state)
+        ep, vp, source_valid, spatial_ref = state
+        return DemGrid(ep, vp, core, base.mpp / max(sc, 1e-6), base.ax, base.ay, base.lat,
+                       base.source, spatial_ref, source_valid)
     return load_file_dem(cfg, long_side, aspect_ratio=aspect_ratio, padding=padding)
 
 

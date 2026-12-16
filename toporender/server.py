@@ -15,7 +15,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any, Dict
 
-from . import VERSION, projects, storage
+from . import VERSION, dem, projects, storage, vectors
 from .jobs import Job, Queue, Cancelled
 from .memory import check_budget
 
@@ -36,6 +36,19 @@ def _sanitize_name(raw: str) -> str:
     base = os.path.basename(raw.replace("\\", "/")).strip()
     clean = _SAFE_NAME.sub("_", base).lstrip(".")
     return clean or "upload.tif"
+
+
+def _solar_headers(result):
+    position, location = result.solar_position, result.solar_location
+    return {
+        "X-Solar-Azimuth": f"{position.azimuth_deg:.5f}",
+        "X-Solar-Elevation": f"{position.elevation_deg:.5f}",
+        "X-Solar-Above-Horizon": str(position.is_above_horizon).lower(),
+        "X-Solar-Ambiguous": str(position.ambiguous_local_time).lower(),
+        "X-Solar-Offset-Minutes": str(position.utc_offset_minutes),
+        "X-Solar-Latitude": f"{location[0]:.6f}",
+        "X-Solar-Longitude": f"{location[1]:.6f}",
+    }
 
 
 class _StudioHandler(BaseHTTPRequestHandler):
@@ -98,7 +111,7 @@ class _StudioHandler(BaseHTTPRequestHandler):
             "/styles.css": ("styles.css", "text/css; charset=utf-8"),
             "/app.js": ("app.js", "text/javascript; charset=utf-8"),
         }
-        for module in ("state", "api", "viewport", "controls", "preview", "history", "projects", "settings", "scene", "compare"):
+        for module in ("state", "api", "viewport", "controls", "preview", "history", "projects", "settings", "scene", "compare", "map", "altitude"):
             static_map[f"/{module}.js"] = (f"{module}.js", "text/javascript; charset=utf-8")
         if path in static_map:
             fname, ctype = static_map[path]
@@ -134,21 +147,34 @@ class _StudioHandler(BaseHTTPRequestHandler):
         if path.startswith("/api/files/"):
             self._file(path)
             return True
+        tile = re.fullmatch(r"/api/tiles/preview/(\d+)/(\d+)/(\d+)\.png", path)
+        if tile:
+            self._tile_preview(*(int(value) for value in tile.groups()))
+            return True
+        if path.startswith("/api/tiles/preview/"):
+            self._send_json({"error": "Coordenada de tile inválida"}, 400)
+            return True
         return False
+
+    def _tile_preview(self, z, x, y):
+        try:
+            preview = dem.terrarium_preview_tile(z, x, y)
+        except ValueError as exc:
+            return self._send_json({"error": str(exc)}, 400)
+        except Exception:
+            return self._send_json({"error": "Tile Terrarium indisponível"}, 502)
+        self._send_bytes(preview, "image/png", {"Cache-Control": "public, max-age=300"})
 
     def _file(self, path):
         fname = os.path.basename(urllib.parse.unquote(path[len("/api/files/"):]))
-        if not re.fullmatch(r"[a-zA-Z0-9_-]+[.]png", fname) or OUTPUTS_DIR.is_symlink():
+        if not re.fullmatch(r"[a-zA-Z0-9_-]+[.](?:png|tif|tiff)", fname) or OUTPUTS_DIR.is_symlink():
             return self._send_json({"error": "Arquivo inválido"}, 400)
         target = (OUTPUTS_DIR / fname).resolve()
         if not target.is_file() or OUTPUTS_DIR.resolve() not in target.parents:
             self._send_json({"error": "Arquivo não encontrado"}, 404)
             return
-        self._send_bytes(
-            target.read_bytes(),
-            "image/png",
-            {"Content-Disposition": f'attachment; filename="{fname}"'},
-        )
+        ctype = "image/tiff" if target.suffix.lower() in (".tif", ".tiff") else "image/png"
+        self._send_bytes(target.read_bytes(), ctype, {"Content-Disposition": f'attachment; filename="{fname}"'})
         return
 
     def _project_file(self, project_id):
@@ -179,12 +205,31 @@ class _StudioHandler(BaseHTTPRequestHandler):
             self._send_json({"error": "Falha ao processar solicitação"}, 500)
 
     def _dispatch(self, path):
+        if path == "/api/vector/upload":
+            raw = urllib.parse.unquote(self.headers.get("X-Filename", "vector.geojson"))
+            filename = _sanitize_name(raw)
+            length = int(self.headers.get("Content-Length", "0"))
+            imported = vectors.import_vector(self.rfile, length, filename)
+            return self._send_json({"path": imported.path, "name": filename,
+                "bytes": length, "feature_count": imported.feature_count,
+                "source_crs": imported.source_crs})
         if path == "/api/upload":
             raw = urllib.parse.unquote(self.headers.get("X-Filename", "file.tif"))
             length = int(self.headers.get("Content-Length", "0"))
             return self._send_json(storage.upload(self.rfile, _sanitize_name(raw), length))
         if self._dispatch_project(path):
             return
+        if path == "/api/tiles/estimate":
+            body = self._read_json()
+            if set(body) != {"bbox", "long_side"}:
+                raise ValueError("Informe somente bbox e long_side")
+            estimate = dem.estimate_terrarium_tiles(body["bbox"], body["long_side"])
+            return self._send_json({
+                "zoom": estimate.zoom,
+                "tile_count": estimate.tile_count,
+                "estimated_bytes": estimate.estimated_bytes,
+                "downloadable": estimate.downloadable,
+            })
         if path.startswith("/api/cancel/"):
             self.queue.cancel(path.split("/")[-1])
             return self._send_json({"ok": True})
@@ -227,6 +272,9 @@ class _StudioHandler(BaseHTTPRequestHandler):
 
     def _render(self, preview):
         body = self._read_json()
+        output_format = body.pop("output_format", "png")
+        if output_format not in ("png", "geotiff"):
+            raise ValueError("Formato de saída inválido")
         spec = parse_spec(body)
         storage.validate_paths(spec)
         check_budget(spec.render.long_side)
@@ -237,7 +285,7 @@ class _StudioHandler(BaseHTTPRequestHandler):
         with self.queue.slot(job):
             self.engine.checkpoint = job.checkpoint
             try:
-                result = self.engine.render(spec, fmt="jpg", fast_compress=True) if preview else self._export(spec)
+                result = self.engine.render(spec, fmt="jpg", fast_compress=True) if preview else self._export(spec, output_format)
                 if preview:
                     job.checkpoint(6)
             finally:
@@ -245,28 +293,39 @@ class _StudioHandler(BaseHTTPRequestHandler):
         if not preview:
             return self._send_json(result)
         ctype = "image/png" if spec.floor.mode == "transparent" else "image/jpeg"
-        self._send_bytes(result.image_bytes, ctype, {
+        headers = {
             "X-Render-Ms": str(result.total_ms),
             "X-Render-Width": str(result.width),
             "X-Render-Height": str(result.height),
             "X-Render-Exag": str(result.exaggeration),
             "X-Render-Hits": ",".join(result.cache_hits),
-        })
+            "X-Georeferenced": "true" if result.georeferenced else "false",
+            "X-Elevation-Min-M": str(result.elevation_range_m[0]),
+            "X-Elevation-Max-M": str(result.elevation_range_m[1]),
+        }
+        if result.solar_position is not None:
+            headers.update(_solar_headers(result))
+        self._send_bytes(result.image_bytes, ctype, headers)
 
-    def _export(self, spec):
+
+    def _export(self, spec, output_format="png"):
         if OUTPUTS_DIR.is_symlink():
             raise ValueError("Pasta inválida")
-        name = f"toporender_{spec.preset}_{spec.render.long_side}px_{secrets.token_hex(8)}.png"
+        OUTPUTS_DIR.mkdir(exist_ok=True, parents=True)
+        extension = ".tif" if output_format == "geotiff" else ".png"
+        name = f"toporender_{spec.preset}_{spec.render.long_side}px_{secrets.token_hex(8)}{extension}"
         dest = OUTPUTS_DIR / name
         tmp = dest.with_suffix(".part")
         try:
-            res = self.engine.render(spec, save_to=tmp)
+            res = (self.engine.render_geotiff(spec, tmp) if output_format == "geotiff"
+                   else self.engine.render(spec, save_to=tmp))
             self.engine.checkpoint(6)
             tmp.replace(dest)
         finally:
             tmp.unlink(missing_ok=True)
             tmp.with_suffix(".part.tmp").unlink(missing_ok=True)
-        return dict(url=f"/api/files/{name}", filename=name, width=res.width, height=res.height,
+        return dict(url=f"/api/files/{name}", filename=name, format=output_format,
+                    width=res.width, height=res.height,
                     exaggeration=res.exaggeration, bytes=dest.stat().st_size, total_ms=res.total_ms,
                     timings_ms=res.timings_ms, cache_hits=res.cache_hits)
 
