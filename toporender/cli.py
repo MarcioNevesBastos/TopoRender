@@ -37,37 +37,13 @@ def _cmd_render(args: argparse.Namespace) -> int:
 
 
 def _cmd_bench(args: argparse.Namespace) -> int:
-    engine = RenderEngine()
-    engine.warmup()
-
-    size = int(args.size)
-    spec_cold = parse_spec({
-        "preset": args.preset,
-        "render": {"long_side": size, "quality": args.quality},
-    })
-    res_cold = engine.render(spec_cold, fmt="png", fast_compress=True, use_cache=False)
-
-    # Cached geometry -> relight benchmark (simulates rotating the sun dial!)
-    _ = engine.render(spec_cold, fmt="jpg", fast_compress=True, use_cache=True)
-    spec_relight = parse_spec({
-        "preset": args.preset,
-        "light": {"azimuth": 275.0, "elevation": 18.0},
-        "render": {"long_side": size, "quality": args.quality},
-    })
-    res_relight = engine.render(spec_relight, fmt="jpg", fast_compress=True, use_cache=True)
-
-    # Cached lighting -> style tweak benchmark (simulates changing palette/exposure!)
-    spec_style = parse_spec({
-        "preset": args.preset,
-        "light": {"azimuth": 275.0, "elevation": 18.0, "exposure": 0.2},
-        "render": {"long_side": size, "quality": args.quality},
-    })
-    res_style = engine.render(spec_style, fmt="jpg", fast_compress=True, use_cache=True)
-
-    print(f"=== TopoRender {VERSION} Benchmark ({res_cold.width}x{res_cold.height}, quality={args.quality}) ===")
-    print(f"  COLD UNCACHED : {res_cold.total_ms:7.1f} ms  {res_cold.timings_ms}")
-    print(f"  SUN RELIGHT   : {res_relight.total_ms:7.1f} ms  hits={res_relight.cache_hits} {res_relight.timings_ms}")
-    print(f"  STYLE TWEAK   : {res_style.total_ms:7.1f} ms  hits={res_style.cache_hits} {res_style.timings_ms}")
+    from .benchmark import measure
+    report = measure(args)
+    if args.json:
+        print(json.dumps(report, indent=2))
+    else:
+        for name, run in report["runs"].items():
+            print(f"{name:10} {run['ms']:8.1f} ms  hits={run['hits']} {run['stages']}")
     return 0
 
 
@@ -94,6 +70,7 @@ def main(argv: list[str] | None = None) -> int:
     p_bench.add_argument("--size", type=int, default=1024)
     p_bench.add_argument("--quality", choices=("fast", "high", "ultra"), default="high")
     p_bench.add_argument("--preset", default="clay_cycles")
+    p_bench.add_argument("--json", action="store_true")
     p_bench.set_defaults(func=_cmd_bench)
 
     args = parser.parse_args(argv)

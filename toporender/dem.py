@@ -243,9 +243,31 @@ def _get_session() -> requests.Session:
         return _SESSION
 
 
+def _valid_tile(path: Path) -> bool:
+    try:
+        with Image.open(path, formats=["PNG"]) as image:
+            if image.size != (TILE_SIZE, TILE_SIZE):
+                return False
+            image.load()
+            return True
+    except (OSError, ValueError, Image.DecompressionBombError):
+        return False
+
+
+def _save_tile(dest, content):
+    tmp = dest.with_name(f"{dest.name}.{uuid.uuid4().hex}.tmp")
+    try:
+        tmp.write_bytes(content)
+        if not _valid_tile(tmp):
+            raise ValueError("Tile inválido")
+        os.replace(tmp, dest)
+    finally:
+        tmp.unlink(missing_ok=True)
+
+
 def _download_tile(z: int, x: int, y: int) -> Path:
     dest = APP_HOME / "tiles" / str(z) / str(x) / f"{y}.png"
-    if dest.is_file() and dest.stat().st_size > 0:
+    if _valid_tile(dest):
         return dest
     dest.parent.mkdir(parents=True, exist_ok=True)
     url = TERRARIUM_URL.format(z=z, x=x, y=y)
@@ -255,12 +277,7 @@ def _download_tile(z: int, x: int, y: int) -> Path:
         try:
             resp = session.get(url, timeout=18.0)
             resp.raise_for_status()
-            tmp = dest.with_name(f"{dest.name}.{uuid.uuid4().hex}.tmp")
-            tmp.write_bytes(resp.content)
-            with Image.open(tmp) as im:
-                if im.size != (TILE_SIZE, TILE_SIZE):
-                    raise ValueError(f"Tile inválido {im.size}")
-            os.replace(tmp, dest)
+            _save_tile(dest, resp.content)
             return dest
         except Exception as exc:  # noqa: BLE001
             last_err = exc

@@ -1,0 +1,97 @@
+"""Studio-owned files. The CLI retains its local path semantics."""
+import secrets
+from pathlib import Path
+from PIL import Image
+
+from .config import APP_HOME
+
+
+FORMATS = {".jpg": "JPEG", ".jpeg": "JPEG", ".png": "PNG", ".webp": "WEBP",
+           ".tif": "TIFF", ".tiff": "TIFF"}
+MAX_UPLOAD_BYTES = 512 * 1024 ** 2
+MAX_PIXELS = 64_000_000
+
+
+def validate_paths(spec):
+    root = APP_HOME / "uploads"
+    for value in (spec.dem.path, spec.style.overlay_path):
+        if not value:
+            continue
+        path = Path(value)
+        if path.parent != root or path.is_symlink() or not path.is_file():
+            raise ValueError("Use um arquivo enviado ao Studio")
+        if root.is_symlink() or path.suffix.lower() not in FORMATS:
+            raise ValueError("Arquivo não permitido")
+
+
+def _dimensions(width, height):
+    if width * height > MAX_PIXELS:
+        raise ValueError("A imagem excede 64 milhões de pixels")
+    return dict(width=width, height=height)
+
+
+def _inspect(path, expected):
+    if expected == "TIFF":
+        import rasterio
+        with rasterio.open(path, driver="GTiff") as src:
+            dims = _dimensions(src.width, src.height)
+            for _, window in src.block_windows(1):
+                src.read(1, window=window)
+            return dims
+    with Image.open(path, formats=[expected]) as image:
+        dims = _dimensions(*image.size)
+        image.verify()
+    with Image.open(path, formats=[expected]) as image:
+        image.load()
+    return dims
+
+
+def _copy(stream, dest, remaining):
+    with dest.open("xb") as file:
+        while remaining:
+            chunk = stream.read(min(remaining, 1024 ** 2))
+            if not chunk:
+                raise ValueError("Upload incompleto")
+            file.write(chunk)
+            remaining -= len(chunk)
+
+
+def upload(stream, name, length):
+    expected = FORMATS.get(Path(name).suffix.lower())
+    if not expected or not 0 < length <= MAX_UPLOAD_BYTES:
+        raise ValueError("Formato ou tamanho de arquivo inválido")
+    root = APP_HOME / "uploads"
+    if root.is_symlink():
+        raise ValueError("Pasta inválida")
+    root.mkdir(exist_ok=True, parents=True)
+    dest = root / f"{secrets.token_hex(12)}_{name}"
+    tmp = dest.with_suffix(".part")
+    try:
+        _copy(stream, tmp, length)
+        dims = _inspect(tmp, expected)
+        tmp.replace(dest)
+        return dict(path=str(dest), name=name, bytes=length, **dims)
+    except Exception as exc:
+        raise ValueError("Imagem inválida ou incompleta") from exc
+    finally:
+        tmp.unlink(missing_ok=True)
+
+
+def _files(group):
+    root = APP_HOME / group
+    if root.is_symlink():
+        return
+    for file in root.rglob("*"):
+        if file.is_file() and not file.is_symlink():
+            yield file
+
+
+def usage():
+    return {group: sum(f.stat().st_size for f in _files(group) if f.exists())
+            for group in ("uploads", "outputs", "tiles", "numba")}
+
+
+def clear_tiles():
+    for file in _files("tiles"):
+        if file.suffix in (".png", ".tmp"):
+            file.unlink(missing_ok=True)

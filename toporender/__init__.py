@@ -14,6 +14,15 @@ import sys
 
 VERSION = "4.0.0"
 
+_profile = os.environ.get("TOPORENDER_PROFILE")
+if _profile:
+    _threads = {"basic": 2, "standard": 4, "advanced": 8}[_profile]
+    _available = getattr(os, "process_cpu_count", os.cpu_count)() or 1
+    _requested = int(os.environ.get("TOPORENDER_THREADS") or _threads)
+    if _requested < 1:
+        raise ValueError("TOPORENDER_THREADS deve ser positivo")
+    os.environ.setdefault("NUMBA_NUM_THREADS", str(min(_available, _requested)))
+
 _home = pathlib.Path(os.environ.get("TOPORENDER_HOME", pathlib.Path.home() / ".toporender"))
 os.environ.setdefault("NUMBA_CACHE_DIR", str(_home / "numba"))
 if os.name == "nt":

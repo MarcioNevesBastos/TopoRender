@@ -474,6 +474,16 @@
         <img id="stage-img" class="stage-img" alt="Render de relevo ortográfico" draggable="false">
       </div>
 
+      <div id="job" hidden>
+        <span id="job-status" role="status"></span>
+        <progress id="job-progress" max="100" aria-label="Progresso"></progress>
+        <button class="btn btn-ghost" id="cancel">Cancelar</button>
+      </div>
+      <details id="storage">
+        <summary>Armazenamento</summary>
+        <div id="usage" role="status"></div>
+        <button class="btn btn-ghost" id="clear-tiles">Limpar cache de tiles</button>
+      </details>
       <div class="zoom-bar">
         <button type="button" id="zoom-out" title="Reduzir zoom">−</button>
         <span id="zoom-readout">100%</span>

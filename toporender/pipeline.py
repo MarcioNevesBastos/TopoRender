@@ -3,9 +3,7 @@
 from __future__ import annotations
 
 import math
-import threading
 import time
-from collections import OrderedDict
 from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import Any, Dict, Optional, Tuple
@@ -14,8 +12,9 @@ import numpy as np
 
 from .clouds import apply_clouds
 from .config import RenderSpec, hash_payload
-from .dem import DemGrid, load_dem, load_overlay_rgb
+from .dem import DemGrid, generate_demo_dem, load_dem, load_overlay_rgb
 from .lighting import (
+    blur_shadows,
     compute_direct_irradiance,
     compute_normals,
     prepare_heightfield,
@@ -25,6 +24,7 @@ from .lighting import (
     solve_sun_visibility,
     warmup_lighting,
 )
+from .memory import Cache, budgets
 from .shade import encode_image, save_image, shade_terrain, warmup_shader
 
 # Quality presets -> (sun_slices, sky_pairs, bounce_pairs, sky_div)
@@ -33,33 +33,6 @@ _QUALITY_MAP: Dict[str, Tuple[int, int, int, int]] = {
     "high":  (3, 6, 4, 2),
     "ultra": (5, 10, 6, 1),
 }
-
-
-class _StageLRU:
-    """Thread-safe bounded LRU cache for intermediate numpy stage results."""
-
-    def __init__(self, max_items: int = 4) -> None:
-        self._max = max_items
-        self._data: OrderedDict[str, Any] = OrderedDict()
-        self._lock = threading.Lock()
-
-    def get(self, key: str) -> Any:
-        with self._lock:
-            val = self._data.get(key)
-            if val is not None:
-                self._data.move_to_end(key)
-            return val
-
-    def put(self, key: str, val: Any) -> None:
-        with self._lock:
-            self._data[key] = val
-            self._data.move_to_end(key)
-            while len(self._data) > self._max:
-                self._data.popitem(last=False)
-
-    def clear(self) -> None:
-        with self._lock:
-            self._data.clear()
 
 
 @dataclass
@@ -79,22 +52,16 @@ class RenderResult:
 class RenderEngine:
     """Stateful, reusable rendering engine with multi-stage LRU caches."""
 
-    def __init__(self) -> None:
-        self._dem_cache = _StageLRU(max_items=3)
-        self._geom_cache = _StageLRU(max_items=2)
-        self._sun_cache = _StageLRU(max_items=3)
-        self._hdr_cache = _StageLRU(max_items=3)
-        self._overlay_cache = _StageLRU(max_items=3)
+    def __init__(self):
+        self.cache = Cache(budgets()[1])
+        self.checkpoint = lambda index: None
 
-    def clear_cache(self) -> None:
-        self._dem_cache.clear()
-        self._geom_cache.clear()
-        self._sun_cache.clear()
-        self._hdr_cache.clear()
-        self._overlay_cache.clear()
+    def clear_cache(self):
+        self.cache.clear()
 
     @staticmethod
     def warmup() -> None:
+        generate_demo_dem(128)
         warmup_lighting()
         warmup_shader()
         # Warm up volumetric cloud kernels on tiny 32x32 array
@@ -123,23 +90,38 @@ class RenderEngine:
         fast_compress: bool = False,
         use_cache: bool = True,
     ) -> RenderResult:
-        """Execute staged pipeline: DEM -> Geometry/GTAO -> Sun/Bounce -> PBR -> Clouds -> Encode."""
-        t_start = time.perf_counter()
-        timings: Dict[str, float] = {}
-        hits: list[str] = []
+        run = _Pass(self, spec, use_cache)
+        run.terrain()
+        run.geometry()
+        run.lighting()
+        run.shade()
+        run.clouds()
+        return run.encode(save_to, fmt, fast_compress)
 
-        sun_slices, sky_pairs, bounce_pairs, sky_div = _QUALITY_MAP[spec.render.quality]
 
-        # ---------------- Stage 1: DEM (with optional framing/aspect_ratio/padding) ----------------
+class _Pass:
+    def __init__(self, engine, spec, use_cache):
+        self.engine = engine
+        self.spec = spec
+        self.use_cache = use_cache
+        self.timings = {}
+        self.hits = []
+        self.start = time.perf_counter()
+
+    def terrain(self):
+        self.engine.checkpoint(0)
+        spec, use_cache = self.spec, self.use_cache
+        timings, hits = self.timings, self.hits
+
         t0 = time.perf_counter()
         dem_key = hash_payload({
             "dem": asdict(spec.dem),
-            "sig": self._file_sig(spec.dem.path),
+            "sig": self.engine._file_sig(spec.dem.path),
             "long_side": spec.render.long_side,
             "aspect_ratio": spec.floor.aspect_ratio,
             "padding": spec.floor.padding,
         })
-        grid: Optional[DemGrid] = self._dem_cache.get(dem_key) if use_cache else None
+        grid: Optional[DemGrid] = self.engine.cache.get(dem_key) if use_cache else None
         if grid is not None:
             hits.append("dem")
         else:
@@ -150,13 +132,16 @@ class RenderEngine:
                 padding=spec.floor.padding,
             )
             if use_cache:
-                self._dem_cache.put(dem_key, grid)
+                self.engine.cache.put(dem_key, grid)
         timings["dem"] = round((time.perf_counter() - t0) * 1000.0, 2)
+        self.grid, self.dem_key = grid, dem_key
 
-        r0, r1, c0, c1 = grid.core
-        core_h, core_w = grid.core_shape
-
-        # ---------------- Stage 2: Geometry + Analytic Sky GTAO ----------------
+    def geometry(self):
+        self.engine.checkpoint(1)
+        spec, use_cache = self.spec, self.use_cache
+        timings, hits = self.timings, self.hits
+        grid, dem_key = self.grid, self.dem_key
+        _, sky_pairs, _, sky_div = _QUALITY_MAP[spec.render.quality]
         t0 = time.perf_counter()
         geom_key = hash_payload({
             "dem": dem_key,
@@ -165,7 +150,7 @@ class RenderEngine:
             "sky_pairs": sky_pairs,
             "sky_div": sky_div,
         })
-        geom = self._geom_cache.get(geom_key) if use_cache else None
+        geom = self.engine.cache.get(geom_key) if use_cache else None
         if geom is not None:
             hits.append("geometry")
         else:
@@ -191,10 +176,17 @@ class RenderEngine:
                 "nrm_lo": nrm_lo,
             }
             if use_cache:
-                self._geom_cache.put(geom_key, geom)
+                self.engine.cache.put(geom_key, geom)
         timings["geometry"] = round((time.perf_counter() - t0) * 1000.0, 2)
+        self.geom, self.geom_key = geom, geom_key
 
-        # ---------------- Stage 3: Sun Soft Shadows + Directional Bounce GI ----------------
+    def lighting(self):
+        self.engine.checkpoint(2)
+        spec, use_cache = self.spec, self.use_cache
+        timings, hits = self.timings, self.hits
+        geom, geom_key, grid = self.geom, self.geom_key, self.grid
+        r0, r1, c0, c1 = grid.core
+        sun_slices, _, bounce_pairs, _ = _QUALITY_MAP[spec.render.quality]
         t0 = time.perf_counter()
         sun_key = hash_payload({
             "geom": geom_key,
@@ -207,58 +199,31 @@ class RenderEngine:
             "bounce_pairs": bounce_pairs,
             "has_bounce": spec.light.bounce_intensity > 0.0,
         })
-        sun_data = self._sun_cache.get(sun_key) if use_cache else None
+        sun_data = self.engine.cache.get(sun_key) if use_cache else None
         if sun_data is not None:
             hits.append("lighting")
         else:
-            if spec.light.cast_shadows:
-                sun_vis = solve_sun_visibility(
-                    geom["z_px"],
-                    geom["zT"],
-                    spec.light.azimuth,
-                    spec.light.elevation,
-                    sun_angle=spec.light.sun_angle,
-                    ax=grid.ax,
-                    ay=grid.ay,
-                    slices=sun_slices,
-                )
-                if spec.light.shadow_blur > 0.05:
-                    import cv2
-                    sig = float(spec.light.shadow_blur)
-                    ksize = int(math.ceil(sig * 3.0)) * 2 + 1
-                    sun_vis = cv2.GaussianBlur(sun_vis, (ksize, ksize), sig, borderType=cv2.BORDER_REPLICATE)
-            else:
-                sun_vis = np.ones(geom["z_px"].shape, dtype=np.float32)
-            if spec.light.bounce_intensity > 0.0:
-                az_r = math.radians(spec.light.azimuth)
-                el_r = math.radians(spec.light.elevation)
-                lx = np.float32(math.sin(az_r) * math.cos(el_r))
-                ly = np.float32(math.cos(az_r) * math.cos(el_r))
-                lz = np.float32(math.sin(el_r))
-                direct = compute_direct_irradiance(geom["normals"], sun_vis, lx, ly, lz)
-                bounce = solve_bounce_gi(
-                    geom["z_lo"],
-                    geom["nrm_lo"],
-                    direct,
-                    geom["z_px"].shape,
-                    ax=grid.ax,
-                    ay=grid.ay,
-                    n_pairs=bounce_pairs,
-                )
-            else:
-                bounce = np.zeros(geom["z_px"].shape, dtype=np.float32)
+            sun_vis, bounce = self._light_arrays(grid, geom, sun_slices, bounce_pairs)
 
             sun_data = {
                 "sun_vis_core": np.ascontiguousarray(sun_vis[r0:r1, c0:c1]),
                 "bounce_core": np.ascontiguousarray(bounce[r0:r1, c0:c1]),
             }
             if use_cache:
-                self._sun_cache.put(sun_key, sun_data)
+                self.engine.cache.put(sun_key, sun_data)
         timings["lighting"] = round((time.perf_counter() - t0) * 1000.0, 2)
+        self.sun_data, self.sun_key = sun_data, sun_key
 
-        # ---------------- Stage 4: Fused PBR Surface + Ocean/Floor Shading ----------------
+    def shade(self):
+        self.engine.checkpoint(3)
+        spec, use_cache = self.spec, self.use_cache
+        timings, hits = self.timings, self.hits
+        geom, grid = self.geom, self.grid
+        sun_key, sun_data = self.sun_key, self.sun_data
+        r0, r1, c0, c1 = grid.core
+        core_h, core_w = grid.core_shape
         t0 = time.perf_counter()
-        ov_sig = self._file_sig(spec.style.overlay_path)
+        ov_sig = self.engine._file_sig(spec.style.overlay_path)
         hdr_key = hash_payload({
             "sun": sun_key,
             "light": asdict(spec.light),
@@ -266,21 +231,12 @@ class RenderEngine:
             "floor": asdict(spec.floor),
             "ov_sig": ov_sig,
         })
-        hdr_entry = self._hdr_cache.get(hdr_key) if use_cache else None
+        hdr_entry = self.engine.cache.get(hdr_key) if use_cache else None
         if hdr_entry is not None:
             base_hdr, is_sea_mask = hdr_entry
             hits.append("shade")
         else:
-            ov_rgb = None
-            ov_alpha = None
-            if spec.style.overlay_path and spec.style.overlay_opacity > 0.0:
-                ov_key = hash_payload({"sig": ov_sig, "hw": (core_h, core_w)})
-                ov_cached = self._overlay_cache.get(ov_key) if use_cache else None
-                if ov_cached is None:
-                    ov_cached = load_overlay_rgb(spec.style.overlay_path, (core_h, core_w))
-                    if use_cache:
-                        self._overlay_cache.put(ov_key, ov_cached)
-                ov_rgb, ov_alpha = ov_cached
+            ov_rgb, ov_alpha = self._overlay(ov_sig, (core_h, core_w))
 
             base_hdr, is_sea_mask = shade_terrain(
                 grid.elev[r0:r1, c0:c1],
@@ -299,10 +255,17 @@ class RenderEngine:
                 overlay_alpha=ov_alpha,
             )
             if use_cache:
-                self._hdr_cache.put(hdr_key, (base_hdr, is_sea_mask))
+                self.engine.cache.put(hdr_key, (base_hdr, is_sea_mask))
         timings["shade"] = round((time.perf_counter() - t0) * 1000.0, 2)
+        self.base_hdr, self.is_sea_mask = base_hdr, is_sea_mask
+        self.exag = geom["exaggeration"]
+        del self.geom, self.sun_data
 
-        # ---------------- Stage 5: Volumetric 2.5D Clouds (Terrain / Floor / Both) ----------------
+    def clouds(self):
+        self.engine.checkpoint(4)
+        spec, timings = self.spec, self.timings
+        grid, base_hdr, is_sea_mask = self.grid, self.base_hdr, self.is_sea_mask
+        r0, r1, c0, c1 = grid.core
         t0 = time.perf_counter()
         cloud_alpha: Optional[np.ndarray] = None
         if spec.clouds.type != "none" or spec.clouds.paint:
@@ -318,8 +281,18 @@ class RenderEngine:
         else:
             final_hdr = base_hdr
         timings["clouds"] = round((time.perf_counter() - t0) * 1000.0, 2)
+        self.final_hdr, self.cloud_alpha = final_hdr, cloud_alpha
+        self.shape = grid.core_shape
+        del self.grid, self.base_hdr
 
-        # ---------------- Stage 6: AgX/ACES Tone Map & Encode ----------------
+    def encode(self, save_to, fmt, fast_compress):
+        self.engine.checkpoint(5)
+        spec = self.spec
+        timings, hits = self.timings, self.hits
+        core_h, core_w = self.shape
+        final_hdr, cloud_alpha = self.final_hdr, self.cloud_alpha
+        is_sea_mask = self.is_sea_mask
+        t_start = self.start
         t0 = time.perf_counter()
         alpha_out: Optional[np.ndarray] = None
         if spec.floor.mode == "transparent":
@@ -357,11 +330,64 @@ class RenderEngine:
             output_path=out_path,
             width=core_w,
             height=core_h,
-            exaggeration=round(float(geom["exaggeration"]), 2),
+            exaggeration=round(float(self.exag), 2),
             timings_ms=timings,
             cache_hits=hits,
             total_ms=total_ms,
         )
+
+
+    def _light_arrays(self, grid, geom, sun_slices, bounce_pairs):
+        spec = self.spec
+        if spec.light.cast_shadows:
+            sun_vis = solve_sun_visibility(
+                geom["z_px"],
+                geom["zT"],
+                spec.light.azimuth,
+                spec.light.elevation,
+                sun_angle=spec.light.sun_angle,
+                ax=grid.ax,
+                ay=grid.ay,
+                slices=sun_slices,
+            )
+            if spec.light.shadow_blur > 0.05:
+                sun_vis = blur_shadows(sun_vis, spec.light.shadow_blur)
+        else:
+            sun_vis = np.ones(geom["z_px"].shape, dtype=np.float32)
+        if spec.light.bounce_intensity > 0.0:
+            az_r = math.radians(spec.light.azimuth)
+            el_r = math.radians(spec.light.elevation)
+            lx = np.float32(math.sin(az_r) * math.cos(el_r))
+            ly = np.float32(math.cos(az_r) * math.cos(el_r))
+            lz = np.float32(math.sin(el_r))
+            direct = compute_direct_irradiance(geom["normals"], sun_vis, lx, ly, lz)
+            bounce = solve_bounce_gi(
+                geom["z_lo"],
+                geom["nrm_lo"],
+                direct,
+                geom["z_px"].shape,
+                ax=grid.ax,
+                ay=grid.ay,
+                n_pairs=bounce_pairs,
+            )
+        else:
+            bounce = np.zeros(geom["z_px"].shape, dtype=np.float32)
+        return sun_vis, bounce
+
+    def _overlay(self, ov_sig, shape):
+        spec, use_cache = self.spec, self.use_cache
+        core_h, core_w = shape
+        ov_rgb = None
+        ov_alpha = None
+        if spec.style.overlay_path and spec.style.overlay_opacity > 0.0:
+            ov_key = hash_payload({"sig": ov_sig, "hw": (core_h, core_w)})
+            ov_cached = self.engine.cache.get(ov_key) if use_cache else None
+            if ov_cached is None:
+                ov_cached = load_overlay_rgb(spec.style.overlay_path, (core_h, core_w))
+                if use_cache:
+                    self.engine.cache.put(ov_key, ov_cached)
+            ov_rgb, ov_alpha = ov_cached
+        return ov_rgb, ov_alpha
 
 
 _DEFAULT_ENGINE = RenderEngine()

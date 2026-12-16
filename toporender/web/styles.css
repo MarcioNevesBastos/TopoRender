@@ -527,3 +527,30 @@ input[type="range"] {
   transform: scale(1.12);
   border-color: var(--accent);
 }
+
+#job, #storage {
+  position: absolute;
+  left: 16px;
+  background: var(--panel);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  padding: 9px 12px;
+  font-size: 12px;
+}
+
+#job {
+  top: 16px;
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 10px;
+  max-width: calc(100% - 32px);
+}
+
+#job-progress { width: 90px; accent-color: var(--accent); }
+#storage { bottom: 16px; }
+#storage summary { cursor: pointer; }
+#usage { white-space: pre-line; line-height: 1.8; margin: 8px 0; }
+@media (max-width: 820px) {
+  #storage { bottom: 68px; }
+}

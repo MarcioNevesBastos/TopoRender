@@ -8,3 +8,4 @@
 !toporender/web/*.js
 !tests/
 !tests/*.py
+!requirements-docker.txt

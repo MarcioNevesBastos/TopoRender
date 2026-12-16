@@ -1,0 +1,167 @@
+# TopoRender — plano de melhorias
+
+A etapa 4.1 tem sete tarefas validadas. Falta executar a validação do
+inicializador no Windows (4.1.7). O registro no fim do arquivo reúne
+as evidências e os limites das medições.
+
+## Como acompanhar
+
+- Prioridade alta indica impacto direto no uso ou na segurança. Média indica melhoria de fluxo. Futura indica trabalho exploratório.
+- Esforço estimado P = pequeno, M = médio, G = grande. Revise após a medição inicial.
+- “Após” indica os itens que precisam estar concluídos. Itens sem dependências podem começar de imediato.
+- Marque cada subtarefa com [x] ao concluí-la. Marque a tarefa principal somente após validar o aceite e registrar a evidência no commit ou na revisão.
+- Atualize a tabela contando apenas tarefas principais. Identifique bloqueios junto à tarefa e registre o que falta para liberá-la.
+
+| Versão | Concluídas | Próximo marco |
+| --- | --- | --- |
+| 4.1 | 7/8 | Validar iniciar.bat no Windows |
+| 4.2 | 0/6 | Definir o formato dos projetos |
+| 4.3 | 0/6 | Preservar a referência espacial |
+| 5.0 | 0/4 | Validar o processamento em blocos |
+| Total | 7/24 | |
+
+## 4.1 — Desempenho e estabilidade
+
+- [x] 4.1.1 Medir desempenho e automatizar regressões — Alta · M
+  - [x] Ampliar o benchmark da CLI com cenas locais reproduzíveis, preview, mudança de luz e exportação.
+  - [x] Registrar hardware, versões, tempo por etapa, pico de RAM e acertos de cache com cache frio e quente.
+  - [x] Automatizar no CI o build Docker, a suíte, a cobertura e a comparação de imagens de referência.
+  - Aceite — Repetir a mesma cena no contêiner e comparar os relatórios. Confirmar que uma diferença visual acima da tolerância definida é detectada.
+
+- [x] 4.1.2 Proteger uploads e acesso a arquivos — Alta · M
+  - [x] Validar formato real, dimensões e tamanho antes de processar. Remover uploads incompletos ou inválidos.
+  - [x] Restringir DEM e sobreposições enviados à API aos arquivos autorizados do Studio. Preservar caminhos locais da CLI.
+  - Aceite — Testar PNG e GeoTIFF válidos, arquivo truncado, extensão falsa, excesso de pixels, caminho externo e link simbólico fora da pasta permitida.
+
+- [x] 4.1.3 Controlar memória do motor — Alta · G · Após 4.1.1
+  - [x] Limitar os caches do pipeline por bytes e liberar intermediários sem uso.
+  - [x] Estimar o pico de RAM antes de exportar e sugerir resolução menor quando exceder o orçamento.
+  - Aceite — Alternar cenas e resoluções sob limite reduzido. Medir a memória retida, verificar a remoção de itens antigos e confirmar que o Studio continua utilizável após recusar uma exportação.
+
+- [x] 4.1.4 Organizar a fila, o progresso e o cancelamento — Alta · G · Após 4.1.1
+  - [x] Identificar trabalhos, priorizar pedidos e descartar previews pendentes substituídos sem perder exportações.
+  - [x] Exibir etapa, progresso e tempo restante quando houver estimativa confiável. Permitir cancelamento entre etapas.
+  - Aceite — Enfileirar pedidos simultâneos, cancelar um em espera e outro em execução. Verificar que a fila avança e que nenhum arquivo parcial aparece como concluído.
+
+- [x] 4.1.5 Tornar o preview progressivo — Alta · M · Após 4.1.4
+  - [x] Experimentar 384 px durante ajustes, 1024 px após 300 ms e 1536 px após 1 s de pausa, respeitando o limite escolhido.
+  - [x] Impedir que respostas antigas substituam a imagem atual ou alterem seu indicador de atividade.
+  - Aceite — Simular ajustes rápidos e respostas fora de ordem. Comparar latência e número de renders com 4.1.1 e conferir que a imagem final corresponde ao último ajuste.
+
+- [x] 4.1.6 Gerenciar arquivos e cache em disco — Média · M · Após 4.1.2
+  - [x] Exibir espaço ocupado por uploads, exportações, tiles e cache. Separar limpeza de cache da exclusão de arquivos do usuário.
+  - [x] Detectar tiles corrompidos, recuperar downloads e remover temporários após falhas.
+  - Aceite — Simular tile inválido e rede indisponível. Confirmar recuperação após reconexão e preservação de uploads e exportações ao limpar o cache.
+
+- [ ] 4.1.7 Simplificar a inicialização e configurar recursos — Média · M · Após 4.1.3
+  - [x] Fixar dependências testadas e documentar no .env.example limites de memória, threads do Numba e perfis básico, intermediário e avançado.
+  - [x] Criar inicializadores Docker para Windows e Linux que aguardem o serviço saudável antes de abrir o navegador. Preservar o fluxo local de iniciar_studio.bat.
+  - [ ] Validar no Windows com Docker Desktop e WSL 2. Conferir instalação limpa, reinício, porta ocupada, Docker indisponível e limites dos três perfis.
+  - Aceite — Validar instalação limpa e reinício nos dois sistemas, persistência do volume, porta ocupada, Docker indisponível e aplicação dos limites de cada perfil.
+
+- [x] 4.1.8 Separar responsabilidades do código — Média · M · Após 4.1.1
+  - [x] Extrair catálogo, presets e validações de config.py mantendo os contratos existentes.
+  - [x] Dividir app.js em módulos de estado, API, controles e visualização. Conferir o empacotamento e o serviço dos arquivos estáticos.
+  - Aceite — Comparar catálogo e cenas antes e depois. Testar CLI, carregamento dos módulos, preview e exportação no Studio pelo Docker.
+
+## 4.2 — Interface e experiência do usuário
+
+- [ ] 4.2.1 Salvar e abrir projetos .toporender — Alta · G · Após 4.1.2, 4.1.8
+  - [ ] Definir formato versionado com DEM, sobreposições, iluminação, materiais, oceano, nuvens, enquadramento, exportação e miniatura.
+  - [ ] Validar versão, caminhos e tamanho dos recursos antes de carregar. Tratar arquivos ausentes.
+  - Aceite — Reabrir o projeto em outro volume e comparar parâmetros e imagem. Rejeitar projeto corrompido sem substituir a cena atual.
+
+- [ ] 4.2.2 Recuperar sessões e listar projetos recentes — Alta · M · Após 4.2.1
+  - [ ] Implementar salvamento automático separado do arquivo original e oferecer recuperação ao reiniciar.
+  - [ ] Listar projetos recentes com miniatura e indicar arquivos indisponíveis.
+  - Aceite — Interromper uma sessão com alterações, reiniciar e recuperar a última cópia válida sem sobrescrever o original.
+
+- [ ] 4.2.3 Ampliar o histórico de edição — Média · M · Após 4.1.8
+  - [ ] Integrar o histórico do pincel aos demais controles e agrupar cada gesto em uma alteração.
+  - [ ] Adicionar Ctrl+Z e Ctrl+Y sem interferir na edição de texto.
+  - Aceite — Desfazer e refazer uma sequência de ajustes e pinceladas. Conferir o estado e a imagem em cada etapa.
+
+- [ ] 4.2.4 Reorganizar o Studio — Média · G · Após 4.1.8, 4.1.4
+  - [ ] Centralizar o preview entre painéis recolhíveis e redimensionáveis de ferramentas e propriedades.
+  - [ ] Adicionar tela cheia e barra de estado com CPU, RAM, resolução, zoom, tempo e progresso.
+  - Aceite — Testar telas pequenas e grandes, navegação por teclado, temas disponíveis e saída da tela cheia sem perder ajustes.
+
+- [ ] 4.2.5 Facilitar a busca e o reúso de ajustes — Média · P · Após 4.2.4
+  - [ ] Adicionar busca de configurações e favoritos de presets e paletas.
+  - Aceite — Verificar busca sem resultados, remoção de favorito e persistência após recarregar.
+
+- [ ] 4.2.6 Comparar antes e depois — Média · M · Após 4.1.5, 4.2.4
+  - [ ] Fixar uma referência e adicionar divisor deslizante com zoom e deslocamento sincronizados.
+  - Aceite — Alterar luz e paleta, mover o divisor e confirmar alinhamento e preservação da referência.
+
+## 4.3 — Cartografia profissional
+
+- [ ] 4.3.1 Preservar georreferenciamento e exportar GeoTIFF — Alta · G · Após 4.2.1
+  - [ ] Propagar sistema de coordenadas, transformação espacial e nodata durante recorte, redimensionamento e enquadramento.
+  - [ ] Oferecer GeoTIFF quando houver referência espacial válida e explicar indisponibilidade em imagens sem referência.
+  - Aceite — Reabrir a saída no Rasterio e no QGIS. Comparar extensão, coordenadas de controle e nodata com a origem.
+
+- [ ] 4.3.2 Selecionar terreno em mapa interativo — Média · G · Após 4.3.1, 4.1.6
+  - [ ] Permitir seleção de área e estimar volume de tiles antes do download.
+  - Aceite — Conferir limites escolhidos, área excessiva, interrupção de rede e reúso de tiles locais.
+
+- [ ] 4.3.3 Importar vetores e recortar por polígono — Média · G · Após 4.3.1
+  - [ ] Importar GeoJSON e Shapefile, validar geometrias e compatibilizar projeções.
+  - [ ] Exibir limites territoriais e aplicar máscara de recorte.
+  - Aceite — Testar polígonos com furos, projeções diferentes, geometria inválida e área sem interseção.
+
+- [ ] 4.3.4 Adicionar elementos cartográficos — Média · G · Após 4.3.1
+  - [ ] Gerar curvas de nível e permitir configurar escala gráfica, rosa dos ventos, grade e coordenadas.
+  - Aceite — Conferir cotas, distância, orientação e posição da grade em terreno conhecido no preview e na exportação.
+
+- [ ] 4.3.5 Criar editor de paletas por altitude — Média · M · Após 4.2.1
+  - [ ] Editar cores e intervalos de altitude e salvar a paleta no projeto.
+  - Aceite — Testar limites das faixas, valores repetidos e reprodução das cores após reabrir.
+
+- [ ] 4.3.6 Simular iluminação solar — Média · M · Após 4.3.1
+  - [ ] Calcular azimute e elevação com localização, data, hora e fuso. Preservar o controle manual.
+  - Aceite — Comparar casos de referência em fusos diferentes e validar o comportamento com o Sol abaixo do horizonte.
+
+## 5.0 — Evolução do motor de renderização
+
+- [ ] 5.0.1 Processar imagens em blocos — Futura · G · Após 4.1.3, 4.1.4
+  - [ ] Separar etapas locais das que dependem da cena inteira e preservar sombras, iluminação e nuvens nas bordas.
+  - Aceite — Comparar com render integral da mesma cena, medir pico de RAM e verificar emendas em diferentes tamanhos de bloco.
+
+- [ ] 5.0.2 Habilitar exportação 16K — Futura · G · Após 5.0.1
+  - [ ] Revisar limites na API, CLI e interface e validar a gravação com memória limitada.
+  - Aceite — Reabrir exportações de 16384 px em 8 e 16 bits, conferir dimensões e testar espaço insuficiente e cancelamento.
+
+- [ ] 5.0.3 Renderizar em lote — Futura · M · Após 4.1.4, 4.2.1
+  - [ ] Enfileirar projetos, evitar colisões de nomes e registrar resultado individual com opção de repetir falhas.
+  - Aceite — Processar lote com nomes repetidos, cena inválida e cancelamento parcial sem perder saídas válidas.
+
+- [ ] 5.0.4 Avaliar aceleração por GPU — Futura · G · Após 4.1.1, 5.0.1
+  - [ ] Identificar os kernels mais caros e prototipar aceleração opcional mantendo o caminho por CPU.
+  - Aceite — Comparar tempo total, memória, compatibilidade e qualidade visual em CPU e GPU. Documentar a decisão de adoção e testar execução sem GPU.
+
+## Verificação de cada entrega
+
+- Executar os testes no contêiner com `docker compose run --rm --build tests`. Usar prefixo `test` nos novos testes.
+- Exigir zero falhas, cobertura mínima de 90% do código alterado e testes para todos os cenários críticos afetados.
+- Revisar entradas, acesso a arquivos, dependências, configuração e segredos. Bloquear entregas com falhas altas ou críticas.
+- Medir complexidade, tamanho, dependências, ciclos e duplicação conforme as regras do projeto. Registrar verificações pendentes.
+- Conferir o diff, atualizar o README quando o uso mudar e anexar resultados de desempenho ou comparações visuais quando aplicáveis.
+
+## Registro de execução da etapa 4.1
+
+- 4.1.1 — Cena local clay_cycles, 384 px, qualidade fast, Docker Linux x86_64, Python 3.13.18, 4 CPUs. Antes da refatoração, 252,1 ms sem cache e 92,0 ms para mudar a luz. Duas execuções posteriores mediram 257,13 e 241,78 ms sem cache, 9,97 e 7,93 ms com cache quente e picos de RSS de 216,51 e 216,54 MiB. Amostra insuficiente para afirmar ganho de desempenho.
+- 4.1.1 — O teste visual compara a luminância de uma miniatura 8×8 da cena de 192 px com a referência anterior à mudança. Tolera até três níveis por amostra e detecta uma diferença de quatro. O fluxo do GitHub Actions foi configurado e seus comandos foram testados localmente. A execução remota depende do envio ao repositório.
+- 4.1.2 — O teste de GeoTIFF revelou a ausência de libexpat.so.1 na imagem slim. Após instalar libexpat1, o teste passou. Os testes cobrem PNG, extensão falsa, truncamento, excesso de pixels, caminhos externos e links simbólicos. A CLI preserva o acesso local.
+- 4.1.3 — Ao alternar 192, 256 e 128 px com limite de 1 MiB, o cache permaneceu dentro do orçamento. A recusa de uma exportação de 4096 px sob limite reduzido não impediu a exportação seguinte. A estimativa de RAM não garante o pico real.
+- 4.1.4 — Testados descarte de preview pendente, prioridade da exportação e cancelamento durante a execução, inclusive após codificar o PNG. A fila continuou disponível e o diretório de saída ficou sem arquivos parciais. O cancelamento ocorre entre etapas.
+- 4.1.5 — Vinte ajustes simulados antes do primeiro disparo geraram uma única solicitação inicial. A resposta antiga não substituiu a nova. Na API local, 384 px levaram 321,96 ms, 1024 px levaram 1205,13 ms e a repetição de 1024 px levou 44,99 ms. O refinamento padrão usa duas solicitações em vez da única prévia anterior. O primeiro resultado menor busca reduzir a espera percebida.
+- 4.1.6 — Testados download inválido, novo download após corrupção, reúso offline e limpeza exclusiva dos tiles. No Chrome, o painel exibiu o espaço por categoria e o cancelamento liberou o botão de exportação.
+- 4.1.7 — Docker Linux validado em projeto isolado, incluindo inicialização limpa, reinício, porta ocupada e Docker indisponível. Perfis basic, standard e advanced aplicaram 2, 4 e 4 threads em ambiente de 4 CPUs. Pendente a execução em Windows. O script local anterior permanece disponível.
+- 4.1.8 — Catálogo e configurações dos dez presets comparados com a revisão anterior no contêiner. Sem diferenças. Os seis módulos JavaScript carregaram e a API gerou preview e PNG.
+
+### Verificações da revisão
+
+- Docker — 20 testes Python e 3 testes de interface aprovados. Cobertura das linhas executáveis Python alteradas de 476/493 (96,55%) pelo cruzamento do relatório do coverage.py com o diff. Cobertura de linhas dos seis módulos JavaScript de 95,66% pelo Node.
+- Qualidade — Radon, cognitive-complexity e análise de AST nas funções Python novas ou alteradas apontaram máximos de 10 para complexidade ciclomática, 11 para cognitiva, 3 níveis, 50 linhas e 5 parâmetros, excluindo self. Até 7 dependências diretas de aplicação e pacotes externos, sem ciclos internos. ESLint e SonarJS sem violações dos limites nos módulos web. O jscpd encontrou duplicações preexistentes fora dos trechos alterados com limiar de 70 tokens.
+- Limites — A comparação visual usa uma miniatura em escala de cinza. Ela não detecta todas as diferenças de cor ou detalhe. A validação interativa usou Chrome local no Linux. As chamadas aos tiles foram simuladas para evitar dependência da rede.

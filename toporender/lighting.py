@@ -847,3 +847,10 @@ def warmup_lighting() -> None:
     sky, zlo, nlo = solve_sky_gtao(z, 1.0, 1.0, n_pairs=2, scale_div=1)
     direct = compute_direct_irradiance(nrm, vis, np.float32(0.5), np.float32(0.5), np.float32(0.7))
     _ = solve_bounce_gi(zlo, nlo, direct, z.shape, 1.0, 1.0, n_pairs=2)
+
+
+def blur_shadows(visibility: np.ndarray, sigma: float) -> np.ndarray:
+    """Apply the user-selected blur with replicated image borders."""
+    import cv2
+    width = int(math.ceil(sigma * 3.0)) * 2 + 1
+    return cv2.GaussianBlur(visibility, (width, width), sigma, borderType=cv2.BORDER_REPLICATE)

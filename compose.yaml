@@ -1,6 +1,11 @@
 services:
   studio:
     build: .
+    environment:
+      TOPORENDER_PROFILE: ${TOPORENDER_PROFILE:-standard}
+      TOPORENDER_THREADS: ${TOPORENDER_THREADS:-}
+      TOPORENDER_RAM_MB: ${TOPORENDER_RAM_MB:-}
+      TOPORENDER_CACHE_MB: ${TOPORENDER_CACHE_MB:-}
     ports:
       - "127.0.0.1:8765:8765"
     volumes:
@@ -18,6 +23,16 @@ services:
     build:
       context: .
       target: test
+
+  web-tests:
+    profiles: [test]
+    image: node:22-alpine
+    working_dir: /app
+    user: node
+    volumes:
+      - ./toporender/web:/app/web:ro
+      - ./tests:/app/tests:ro
+    command: ["node", "--experimental-default-type=module", "--experimental-test-coverage", "--test-coverage-include=web/*.js", "--test-coverage-lines=90", "--test", "tests/test_web.mjs"]
 
 volumes:
   data:

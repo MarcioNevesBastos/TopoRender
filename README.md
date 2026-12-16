@@ -33,7 +33,12 @@ Se o Docker Desktop já estiver rodando com contêineres Linux, pule para
 
 ### Iniciar o Studio
 
-Com o Docker em execução e o Docker Compose v2 ou superior, rode na raiz do projeto:
+Com o Docker em execução, dê dois cliques em `iniciar.bat` no Windows ou rode
+`./iniciar.sh` no Linux. Os scripts aguardam o Studio responder antes de abrir
+o navegador. No Linux sem ambiente gráfico, use o endereço exibido no terminal.
+
+Para iniciar manualmente com uma versão do Docker Compose que suporte `--wait`,
+rode na raiz do projeto:
 
 ```bash
 docker compose up -d --build --wait
@@ -52,7 +57,8 @@ da API. Depois de atualizar o código, repita o mesmo comando.
 | Acompanhar a inicialização | `docker compose logs -f studio` |
 | Parar e manter os dados | `docker compose down` |
 | Iniciar novamente | `docker compose up -d --wait` |
-| Executar os testes em um contêiner isolado | `docker compose run --rm --build tests` |
+| Rodar os testes da interface | `docker compose run --rm web-tests` |
+| Rodar os testes Python com cobertura | `docker compose run --rm --build tests` |
 
 O volume `data` mantém uploads, imagens exportadas, tiles e cache do Numba em
 `/home/studio/.toporender`. Para copiar as exportações para o computador, execute
@@ -63,6 +69,48 @@ Se a porta 8765 estiver ocupada, altere o mapeamento em `compose.yaml` para
 `127.0.0.1:8766:8765`, repita o comando de inicialização e abra
 [http://127.0.0.1:8766](http://127.0.0.1:8766). Se o serviço continuar em
 `starting`, consulte os logs para acompanhar o aquecimento.
+
+### Ajustar o consumo de recursos
+
+Para personalizar os valores, copie `.env.example` para `.env` na raiz do projeto.
+No PowerShell, use `Copy-Item .env.example .env`. No Linux, use `cp .env.example .env`.
+Se já tiver um `.env`, acrescente apenas as variáveis desejadas. Altere
+`TOPORENDER_PROFILE` e repita a inicialização.
+
+| Perfil | Threads Numba | Orçamento de RAM | Cache de renderização |
+| --- | ---: | ---: | ---: |
+| `basic` | 2 | 2048 MiB | 256 MiB |
+| `standard` (padrão) | 4 | 4096 MiB | 512 MiB |
+| `advanced` | 8 | 16384 MiB | 2048 MiB |
+
+Para sobrescrever o perfil, use `TOPORENDER_THREADS`, `TOPORENDER_RAM_MB` e
+`TOPORENDER_CACHE_MB`. As threads são limitadas às CPUs disponíveis. O cache
+em memória pode ser desativado com zero. O orçamento é uma estimativa do
+Studio, sem reserva de RAM ou alteração dos limites do Docker. Ajuste-o à
+memória disponível. Para 8K, use o perfil avançado em uma máquina com RAM suficiente.
+
+### Preview, exportação e arquivos
+
+- Ao ajustar a cena, o Studio solicita 384 px e refina a imagem após pausas de
+  300 ms e 1 s, respeitando a resolução selecionada. O tempo efetivo depende do motor.
+- Exportações têm prioridade sobre previews na fila. **Cancelar** interrompe
+  o trabalho na próxima troca de etapa. A estimativa de tempo é aproximada.
+- Em **Armazenamento**, consulte o espaço ocupado e limpe apenas os tiles.
+  Uploads, exportações e o cache do Numba permanecem no volume.
+- O Studio aceita imagens de até 512 MiB e 64 milhões de pixels. Para DEM e
+  sobreposição na API, use o caminho devolvido por `/api/upload`. A CLI local
+  continua aceitando caminhos do computador.
+
+### Medir desempenho
+
+```bash
+docker compose run --rm --no-deps studio python -m toporender bench --size 384 --quality fast --json
+```
+
+Repita com a mesma cena, resolução, qualidade e perfil. Compare as etapas
+em milissegundos e os acertos de cache. O campo `peak_mib` mede o maior RSS
+do processo até cada etapa no Linux. A medição sem cache ocorre após o
+aquecimento do Numba. O arquivo de exportação do benchmark é temporário.
 
 <img width="3441" height="4090" alt="toporender_golden_sunset_4096px_1796428693 (1)" src="https://github.com/user-attachments/assets/1781e78b-b430-4ab1-8e9a-1adafa9d933f" />
 
@@ -119,15 +167,20 @@ pytest -v
 toporender/
   __init__.py   # Versão e configuração do cache Numba
   __main__.py   # Ponto de entrada `python -m toporender`
-  config.py     # Dataclasses validadas, presets Cycles e paletas
+  config.py     # Configuração e validação por seção
+  catalog.py    # Presets, paletas e locais
+  memory.py     # Orçamento de RAM e cache compartilhado
+  jobs.py       # Fila e cancelamento
+  storage.py    # Uploads, validação e uso de disco
+  benchmark.py  # Cenários de desempenho
   dem.py        # Loader GeoTIFF/PNG/Terrarium, reparo nodata e enquadramento
   lighting.py   # Kernels Numba O(N): normais, sombras suaves, GTAO e bounce GI
   shade.py      # Shader PBR (terreno + mar PBR), AgX/ACES e export PNG 8/16-bit
   clouds.py     # Motor volumétrico 2.5D de nuvens e sombra 3D
-  pipeline.py   # Orquestrador com cache LRU em memória por estágio
+  pipeline.py   # Orquestrador com cache LRU compartilhado entre estágios
   server.py     # Servidor HTTP local (stdlib, zero dependências extras)
   cli.py        # CLI: studio, render, bench
-  web/          # Interface Studio (index.html, styles.css, app.js)
+  web/          # Interface, estado, controles, API, preview e viewport
 tests/
   test_toporender.py
 ```

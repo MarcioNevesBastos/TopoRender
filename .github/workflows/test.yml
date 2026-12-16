@@ -1,0 +1,12 @@
+name: Studio
+on: [push, pull_request]
+permissions:
+  contents: read
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: docker compose build studio tests
+      - run: docker compose run --rm tests
+      - run: docker compose run --rm web-tests
