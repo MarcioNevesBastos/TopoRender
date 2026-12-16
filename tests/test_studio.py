@@ -107,6 +107,45 @@ def test_geotiff(tmp_path, monkeypatch):
         out.write(np.ones((16, 16), dtype="float32"), 1)
     raw = path.read_bytes()
     assert storage.upload(io.BytesIO(raw), "x.tif", len(raw))["width"] == 16
+    assert storage.upload(io.BytesIO(raw), "x.tiff", len(raw), storage.DEM_FORMATS)["width"] == 16
+
+
+def test_dem_and_overlay_upload_formats(api):
+    png = io.BytesIO()
+    Image.new("RGBA", (8, 8), "blue").save(png, "PNG")
+    png_data = png.getvalue()
+
+    for name in ("terrain.tif", "terrain.tiff", "terrain.png"):
+        content = png_data
+        if name.endswith((".tif", ".tiff")):
+            tif = io.BytesIO()
+            Image.new("I;16", (8, 8), 1000).save(tif, "TIFF")
+            content = tif.getvalue()
+        response = requests.post(api + "dem/upload", data=content,
+                                 headers={"X-Filename": name})
+        assert response.status_code == 200, response.text
+
+    assert requests.post(api + "dem/upload", data=png_data,
+                         headers={"X-Filename": "terrain.jpg"}).status_code == 400
+
+    jpg = io.BytesIO()
+    Image.new("RGB", (8, 8), "red").save(jpg, "JPEG")
+    for name in ("overlay.png", "overlay.jpg", "overlay.jpeg", "overlay.webp",
+                 "overlay.tif", "overlay.tiff"):
+        content = jpg.getvalue()
+        if name.endswith(".png"):
+            content = png_data
+        elif name.endswith(".webp"):
+            webp = io.BytesIO()
+            Image.new("RGB", (8, 8), "red").save(webp, "WEBP")
+            content = webp.getvalue()
+        elif name.endswith((".tif", ".tiff")):
+            tif = io.BytesIO()
+            Image.new("RGB", (8, 8), "red").save(tif, "TIFF")
+            content = tif.getvalue()
+        response = requests.post(api + "overlay/upload", data=content,
+                                 headers={"X-Filename": name})
+        assert response.status_code == 200, response.text
 
 
 def test_cartographic_overlay_matches_preview_and_geotiff(tmp_path):

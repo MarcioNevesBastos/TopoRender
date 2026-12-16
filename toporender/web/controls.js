@@ -5,6 +5,16 @@ import { initTerrariumMap, openTerrariumMap } from "./map.js";
 import { refreshPaletteEditor } from "./settings.js";
 import { editableAltitudeRange } from "./altitude.js";
 
+const DEM_FORMATS = [".tif", ".tiff", ".png"];
+const OVERLAY_FORMATS = [".png", ".jpg", ".jpeg", ".webp", ".tif", ".tiff"];
+
+function validateImportFile(file, formats, kind) {
+  const suffix = file.name.toLowerCase().slice(file.name.toLowerCase().lastIndexOf("."));
+  if (!formats.includes(suffix)) {
+    throw new Error(`Formato não suportado para ${kind}. Use ${formats.join(", ")}.`);
+  }
+}
+
 function clearElevationRange() {
   state.dem.elevation_range_m = null;
   state.solarPosition = null;
@@ -22,8 +32,9 @@ function defaultCustomPalette(paletteId) {
 
 async function uploadDemFile(file) {
   try {
+    validateImportFile(file, DEM_FORMATS, "DEM");
     showToast(`Enviando ${file.name}…`);
-    const info = await uploadRawFile(file);
+    const info = await uploadRawFile(file, "/api/dem/upload");
     state.dem = { source: "file", path: info.path, bbox: null, label: info.name, elevation_range_m: null };
     clearElevationRange();
     state.tileEstimate = null;
@@ -41,8 +52,9 @@ async function uploadDemFile(file) {
 
 async function uploadOverlayFile(file) {
   try {
+    validateImportFile(file, OVERLAY_FORMATS, "sobreposição");
     showToast(`Carregando mapa ${file.name}…`);
-    const info = await uploadRawFile(file);
+    const info = await uploadRawFile(file, "/api/overlay/upload");
     state.style.overlay_path = info.path;
     $("overlay-status").textContent = `Mapa aplicado: ${info.name}`;
     $("overlay-controls").hidden = false;

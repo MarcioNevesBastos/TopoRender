@@ -8,6 +8,9 @@ from .config import APP_HOME
 
 FORMATS = {".jpg": "JPEG", ".jpeg": "JPEG", ".png": "PNG", ".webp": "WEBP",
            ".tif": "TIFF", ".tiff": "TIFF"}
+DEM_FORMATS = {".tif": "TIFF", ".tiff": "TIFF", ".png": "PNG"}
+OVERLAY_FORMATS = {".jpg": "JPEG", ".jpeg": "JPEG", ".png": "PNG",
+                   ".webp": "WEBP", ".tif": "TIFF", ".tiff": "TIFF"}
 MAX_UPLOAD_BYTES = 512 * 1024 ** 2
 MAX_VECTOR_BYTES = 100 * 1024 ** 2
 MAX_PIXELS = 64_000_000
@@ -61,10 +64,14 @@ def _copy(stream, dest, remaining):
             remaining -= len(chunk)
 
 
-def upload(stream, name, length):
-    expected = FORMATS.get(Path(name).suffix.lower())
-    if not expected or not 0 < length <= MAX_UPLOAD_BYTES:
-        raise ValueError("Formato ou tamanho de arquivo inválido")
+def upload(stream, name, length, allowed_formats=None):
+    formats = FORMATS if allowed_formats is None else allowed_formats
+    suffix = Path(name).suffix.lower()
+    expected = formats.get(suffix)
+    if not expected:
+        raise ValueError("Formato de arquivo não permitido")
+    if not 0 < length <= MAX_UPLOAD_BYTES:
+        raise ValueError("Tamanho de arquivo inválido")
     root = APP_HOME / "uploads"
     if root.is_symlink():
         raise ValueError("Pasta inválida")

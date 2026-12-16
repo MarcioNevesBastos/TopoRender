@@ -217,6 +217,16 @@ class _StudioHandler(BaseHTTPRequestHandler):
             raw = urllib.parse.unquote(self.headers.get("X-Filename", "file.tif"))
             length = int(self.headers.get("Content-Length", "0"))
             return self._send_json(storage.upload(self.rfile, _sanitize_name(raw), length))
+        if path == "/api/dem/upload":
+            raw = urllib.parse.unquote(self.headers.get("X-Filename", "file.tif"))
+            length = int(self.headers.get("Content-Length", "0"))
+            return self._send_json(storage.upload(
+                self.rfile, _sanitize_name(raw), length, storage.DEM_FORMATS))
+        if path == "/api/overlay/upload":
+            raw = urllib.parse.unquote(self.headers.get("X-Filename", "overlay.png"))
+            length = int(self.headers.get("Content-Length", "0"))
+            return self._send_json(storage.upload(
+                self.rfile, _sanitize_name(raw), length, storage.OVERLAY_FORMATS))
         if self._dispatch_project(path):
             return
         if path == "/api/tiles/estimate":
