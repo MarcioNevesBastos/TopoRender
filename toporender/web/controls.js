@@ -584,4 +584,4 @@ function bindClouds() {
 }
 
 
-export { bindControls, initCompass, uploadDemFile, setActiveSourceBtn, applyPreset, syncInputsFromState };
+export { bindControls, initCompass, uploadDemFile, uploadVectorFile, setActiveSourceBtn, applyPreset, syncInputsFromState };

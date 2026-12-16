@@ -3,6 +3,7 @@ import { schedulePreview, setPendingFrame } from "./preview.js";
 import { resetHistory } from "./history.js";
 import { syncSceneUI } from "./scene.js";
 import { refreshPaletteEditor } from "./settings.js";
+import { uploadVectorFile } from "./controls.js";
 
 const RECOVERY_KEY = "toporender.recovery.v1";
 const MAX_RECENTS = 12;
@@ -132,6 +133,10 @@ async function readProject(file) {
 
 async function openFile(file) {
   try {
+    if (file.name.toLowerCase().endsWith(".zip")) {
+      await uploadVectorFile(file);
+      return;
+    }
     const project = await readProject(file);
     setScene(project.spec, {...project.ui, name: project.name});
     if (project.thumbnail) $("stage-img").src = "data:image/jpeg;base64," + hexToBase64(project.thumbnail);
