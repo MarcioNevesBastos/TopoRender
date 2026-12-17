@@ -1,3 +1,4 @@
+import { importFiles } from "./vector-files.js";
 import { $, state, showToast } from "./state.js";
 import { uploadRawFile } from "./api.js";
 import { schedulePreview, runHighResDownload } from "./preview.js";
@@ -65,11 +66,13 @@ async function uploadOverlayFile(file) {
   }
 }
 
-async function uploadVectorFile(file) {
+async function uploadVectorFile(file, files = [file]) {
   try {
-    showToast(`Importando ${file.name}…`);
-    const info = await uploadRawFile(file, "/api/vector/upload");
-    state.vector = {path: info.path, enabled: true, clip: false, name: file.name,
+    const name = files.find(item => /\.shp$/i.test(item.name))?.name || file.name;
+    showToast(`Importando ${name}…`);
+    const info = await importFiles(files);
+    if (!info) return;
+    state.vector = {path: info.path, enabled: true, clip: false, name,
       feature_count: info.feature_count, source_crs: info.source_crs};
     syncVectorControls();
     schedulePreview(10);
@@ -424,7 +427,7 @@ function bindVectors() {
   $("vector-upload-btn").onclick = () => $("vector-file-input").click();
   $("vector-file-input").onchange = (event) => {
     const file = event.target.files?.[0];
-    if (file) uploadVectorFile(file);
+    if (file) uploadVectorFile(file, Array.from(event.target.files));
     event.target.value = "";
   };
   $("vector-enabled").onchange = (event) => {

@@ -13,7 +13,7 @@ RUN --mount=type=cache,target=/root/.cache/pip \
 RUN apt-get update && apt-get install -y --no-install-recommends libexpat1 && rm -rf /var/lib/apt/lists/*
 
 FROM base AS test
-RUN --mount=type=cache,target=/root/.cache/pip pip install "pytest==8.4.2" "coverage==7.10.7" "radon==6.0.1"
+RUN --mount=type=cache,target=/root/.cache/pip pip install "pytest==8.4.2" "coverage==7.10.7" "radon==6.0.1" "fiona==1.10.1"
 COPY toporender/ toporender/
 COPY tests/ tests/
 USER studio

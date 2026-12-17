@@ -344,3 +344,186 @@ def test_vector_zip_with_no_records_is_rejected(tmp_path, monkeypatch):
     with pytest.raises(ValueError, match="não contém polígonos"):
         import_vector(io.BytesIO(body), len(body), "empty.zip")
     assert not (tmp_path / "uploads").exists()
+
+
+def test_shapefile_bundle(tmp_path, monkeypatch):
+    monkeypatch.setattr(storage, "APP_HOME", tmp_path)
+    files = _shape_components()
+    body = b"".join(files.values())
+    sizes = {Path(k).suffix: len(v) for k, v in files.items()}
+    result = vectors.import_parts(io.BytesIO(body), len(body), json.dumps(sizes))
+    zipped = _zip_bytes(files)
+    expected = import_vector(io.BytesIO(zipped), len(zipped), "a.zip")
+    assert Path(result.path).read_bytes() == Path(expected.path).read_bytes()
+    for invalid in ({}, {**sizes, ".dbf": -1}, {**sizes, ".shp": 2}, {**sizes, ".txt": 1}):
+        with pytest.raises(ValueError):
+            vectors.import_parts(io.BytesIO(body), len(body), json.dumps(invalid))
+
+
+def _kml(content):
+    return f'<kml xmlns="http://www.opengis.net/kml/2.2"><Folder><Placemark>{content}</Placemark></Folder></kml>'.encode()
+
+
+@pytest.mark.parametrize("suffix", ["kml", "kmz"])
+def test_new_vector_kml(tmp_path, monkeypatch, suffix):
+    monkeypatch.setattr(storage, "APP_HOME", tmp_path)
+    point = '<Point><coordinates>-45,12,100</coordinates></Point>'
+    xml = _kml(f'<MultiGeometry>{point}{point}</MultiGeometry>')
+    body = xml if suffix == "kml" else _zip_bytes({"doc.kml": xml, "img/a.png": b"x"})
+    info = import_vector(io.BytesIO(body), len(body), "map." + suffix)
+    geom = json.loads(Path(info.path).read_bytes())["features"][0]["geometry"]
+    assert geom == {"type": "MultiPoint", "coordinates": [[-45, 12]] * 2}
+
+
+@pytest.mark.parametrize("xml", [
+    b"<kml>", b"<!DOCTYPE kml [<!ENTITY x 'a'>]><kml/>", _kml("<NetworkLink/>"),
+    _kml("<LineString/>"), _kml("<Folder>" * 70 + "</Folder>" * 70),
+    _kml("<Point><coordinates>nan,1</coordinates></Point>"),
+    _kml("<Point/>"), _kml("<Polygon/>"), _kml("<Polygon><outerBoundaryIs/></Polygon>"),
+    _kml("<MultiGeometry><Polygon/><Point/></MultiGeometry>"), _kml(""),
+])
+def test_new_vector_invalid_xml(xml):
+    with pytest.raises(ValueError):
+        import_vector(io.BytesIO(xml), len(xml), "bad.kml")
+
+
+def test_new_vector_kmz_archive_validation(monkeypatch):
+    for files in [{"a.kml": b"", "b.kml": b""}, {"../a.kml": b""}, {"a.png": b"123"},
+                  {"a.kml": b"1", "A.KML": b"2"}]:
+        data = _zip_bytes(files)
+        with pytest.raises(ValueError):
+            import_vector(io.BytesIO(data), len(data), "archive.kmz")
+    with pytest.raises(ValueError):
+        import_vector(io.BytesIO(b"abc"), 3, "bad.kmz")
+    monkeypatch.setattr(vectors, "MAX_VECTOR_EXPANDED_BYTES", 1)
+    data = _zip_bytes({"a.kml": b"12"})
+    with pytest.raises(ValueError, match="descompactados"):
+        import_vector(io.BytesIO(data), len(data), "bad.kmz")
+
+
+def test_new_vector_polygon_roundtrip(tmp_path, monkeypatch):
+    from toporender import projects
+    monkeypatch.setattr(storage, "APP_HOME", tmp_path)
+    outer = "0,0 8,0 8,8 0,8 0,0"
+    inner = "2,2 2,4 4,4 4,2 2,2"
+    polygon = "".join(f"<{kind}BoundaryIs><LinearRing><coordinates>{coords}</coordinates>"
+                      f"</LinearRing></{kind}BoundaryIs>" for kind, coords in [("outer", outer), ("inner", inner)])
+    xml = _kml(f"<Polygon>{polygon}</Polygon>")
+    info = import_vector(io.BytesIO(xml), len(xml), "shape.kml")
+    saved = projects.create("KML", {"vector": {"path": info.path, "enabled": True, "clip": True}})
+    body = projects.get_project(saved["id"]).read_bytes()
+    restored = projects.load(io.BytesIO(body), len(body), saved["filename"])["spec"]["vector"]
+    reference = SpatialReference("EPSG:4326", Affine(1, 0, 0, 0, -1, 10), 10, 10)
+    assert restored["clip"] and vector_mask(restored["path"], reference).sum() == 60
+    assert vector_outline(restored["path"], reference).any()
+    monkeypatch.setattr(vectors, "MAX_VECTOR_FEATURES", 0)
+    with pytest.raises(ValueError, match="limite"):
+        import_vector(io.BytesIO(xml), len(xml), "shape.kml")
+
+
+def test_gpkg_invalid_source():
+    for data in [b"abc", b"SQLite format 3\0" + bytes(52) + b"GPKG"]:
+        with pytest.raises(ValueError):
+            vectors.list_layers(io.BytesIO(data), len(data))
+
+
+def test_new_vector_kml_limits_and_unknown_parts(monkeypatch):
+    point = "<Point><coordinates>1,2</coordinates></Point>"
+    unknown = _kml(f"<MultiGeometry>{point}<Unknown/></MultiGeometry>")
+    with pytest.raises(ValueError):
+        import_vector(io.BytesIO(unknown), len(unknown), "bad.kml")
+    monkeypatch.setattr(vectors, "MAX_VECTOR_COORDINATES", 1)
+    data = _kml(f"<MultiGeometry>{point}{point}</MultiGeometry>")
+    with pytest.raises(ValueError, match="coordenadas"):
+        import_vector(io.BytesIO(data), len(data), "many.kml")
+
+
+def test_gpkg_rejects_views(tmp_path):
+    import sqlite3
+    from contextlib import closing
+    path = tmp_path / "invalid.gpkg"
+    with closing(sqlite3.connect(path)) as db:
+        db.execute("PRAGMA application_id=1196444487")
+        db.execute("CREATE VIEW gpkg_contents AS SELECT 'x' AS table_name, 'features' AS data_type")
+    body = path.read_bytes()
+    with pytest.raises(ValueError):
+        vectors.list_layers(io.BytesIO(body), len(body))
+
+
+def test_gpkg_polygon_and_limits(tmp_path, monkeypatch):
+    import fiona
+    monkeypatch.setattr(storage, "APP_HOME", tmp_path)
+    file = tmp_path / "polygon.gpkg"
+    schema = {"geometry": "Polygon", "properties": {"label": "str"}}
+    ring = [(1, 1), (1, 5), (5, 5), (5, 1), (1, 1)]
+    with fiona.open(file, "w", driver="GPKG", schema=schema, crs="EPSG:4326") as dst:
+        dst.write({"geometry": {"type": "Polygon", "coordinates": [ring]}, "properties": {"label": "A"}})
+    data = file.read_bytes()
+    result = import_vector(io.BytesIO(data), len(data), file.name)
+    assert json.loads(Path(result.path).read_bytes())["features"][0]["properties"]["label"] == "A"
+    monkeypatch.setattr(vectors, "MAX_VECTOR_COORDINATES", 4)
+    with pytest.raises(ValueError, match="coordenadas"):
+        import_vector(io.BytesIO(data), len(data), file.name)
+    monkeypatch.setattr(vectors, "MAX_VECTOR_FEATURES", 0)
+    with pytest.raises(ValueError, match="feições"):
+        import_vector(io.BytesIO(data), len(data), file.name)
+
+
+def test_gpkg_without_crs_or_features(tmp_path):
+    import fiona
+    import sqlite3
+    from contextlib import closing
+    path = tmp_path / "no_crs.gpkg"
+    with fiona.open(path, "w", driver="GPKG", schema={"geometry": "Point", "properties": {}}):
+        pass
+    with closing(sqlite3.connect(path)) as db:
+        db.execute("UPDATE gpkg_spatial_ref_sys SET definition='undefined'")
+        db.commit()
+        raw = path.read_bytes()
+        with pytest.raises(ValueError, match="CRS"):
+            import_vector(io.BytesIO(raw), len(raw), path.name)
+        db.execute("DELETE FROM gpkg_contents")
+        db.commit()
+        raw = path.read_bytes()
+        with pytest.raises(ValueError, match="camadas"):
+            vectors.list_layers(io.BytesIO(raw), len(raw))
+
+
+def test_new_vector_corrupt_archive_and_xml_limits():
+    from toporender import vector_archive, vector_kml
+    entry = zipfile.ZipInfo("doc.kml")
+    entry.file_size = entry.compress_size = 10
+    entry.flag_bits = 1
+    with pytest.raises(ValueError, match="criptografia"):
+        vector_archive.checked_names([entry], 100, True)
+    entry.flag_bits = 0
+    entry.external_attr = 0o120000 << 16
+    with pytest.raises(ValueError, match="inseguro"):
+        vector_archive.checked_names([entry], 100, True)
+    with pytest.raises(ValueError, match="16 MiB"):
+        vector_kml.read_kml(bytes(16 * 1024 ** 2 + 1), 1, 1)
+    with pytest.raises(ValueError, match="longa"):
+        vector_kml.read_kml(_kml("<Point><coordinates>" + "1"*130 + "</coordinates></Point>"), 1, 1)
+
+
+@pytest.mark.parametrize("encoding", [b"UTF-8", b"\xff"])
+def test_shapefile_bundle_encoding(tmp_path, monkeypatch, encoding):
+    monkeypatch.setattr(storage, "APP_HOME", tmp_path)
+    files = _shape_components()
+    files["district.cpg"] = encoding
+    data = b"".join(files.values())
+    sizes = {Path(name).suffix: len(value) for name, value in files.items()}
+    result = vectors.import_parts(io.BytesIO(data), len(data), json.dumps(sizes))
+    assert result.feature_count == 1
+    for bad in [{"shp": 1}, {".dbf": 1}]:
+        with pytest.raises(ValueError):
+            vectors.import_parts(io.BytesIO(b"x"), 1, json.dumps(bad))
+
+
+def test_gpkg_rejects_malformed_geometry():
+    from toporender import vector_gpkg
+    for blob in (None, b"GP\0" + bytes(12), b"GP\0\x10" + bytes(12)):
+        with pytest.raises(ValueError):
+            vector_gpkg._geometry(blob, 4326)
+    with pytest.raises(ValueError):
+        vector_gpkg._identifier("bad\0layer")

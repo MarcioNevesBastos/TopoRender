@@ -668,3 +668,49 @@ test("test_solar_controls_roundtrip_without_changing_manual_light", async t => {
   assert.equal($("out-az").textContent, "222°");
   assert.equal($("out-el").textContent, "31°");
 });
+
+test("testShapefileSelection", async () => {
+  const {prepareVectorFiles} = await import("../web/vector-files.js");
+  const parts = ["A.dbf", "a.SHP", "a.shx"].map(name => new File(["xx"], name));
+  const {file, headers} = prepareVectorFiles(parts);
+  assert.equal(file.size, 6);
+  assert.deepEqual(JSON.parse(headers["X-Shape-Parts"]), {".dbf":2,".shp":2,".shx":2});
+  for (const files of [parts.slice(1), [...parts, parts[0]], [...parts, new File(["x"], "b.prj")],
+    [{name:"x.kml",size:110000000}], [...parts, new File(["x"],"a.exe")]]) {
+    assert.throws(() => prepareVectorFiles(files));
+  }
+});
+
+test("testGpkgLayerCancelAndSelection", async t => {
+  const {importFiles} = await import("../web/vector-files.js");
+  const {uploadVectorFile} = await import("../web/controls.js");
+  const file = new File(["sample"], "area.GPKG");
+  const original = state.vector;
+  const saved = {body:document.body, option:globalThis.Option, fetch:globalThis.fetch};
+  t.after(() => {
+    document.body = saved.body;
+    globalThis.Option = saved.option;
+    globalThis.fetch = saved.fetch;
+  });
+  let confirm = false;
+  globalThis.Option = class {constructor(name, index){ this.textContent = name; this.index = index; }};
+  document.body = {append(dialog) {
+    dialog.showModal = () => {
+      dialog.children[0].children[1].value = "1";
+      dialog.returnValue = confirm ? "ok" : "";
+      dialog.onclose();
+    };
+  }};
+  const layers = ["one","two"];
+  globalThis.fetch = async (url, opts) => ({ok:true, json:async () =>
+    url.endsWith("/layers") ? {layers} : {choice:opts.headers["X-Vector-Layer"]}});
+  await uploadVectorFile(file);
+  assert.equal(state.vector, original);
+  confirm = true;
+  assert.equal((await importFiles([file])).choice, "1");
+  layers.pop();
+  assert.equal((await importFiles([file])).choice, "0");
+  globalThis.fetch = async () => ({ok:false, json:async () => ({error:"Inválido"})});
+  await uploadVectorFile(file);
+  assert.equal(state.vector, original);
+});
