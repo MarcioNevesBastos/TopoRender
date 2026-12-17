@@ -199,6 +199,8 @@ def _restore_asset(archive, manifest, key, filename):
     else:
         info = storage.upload(io.BytesIO(data), Path(value).name, len(data))
         path = info["path"]
+        if key == "dem":
+            manifest["georeferenced"] = info.get("georeferenced", False)
     manifest["spec"][key][attr] = path
 
 
@@ -219,9 +221,10 @@ def load(stream, length, filename):
     thumbnail = archive.read("thumbnail.jpg") if "thumbnail.jpg" in entries else b""
     _validate_thumbnail(thumbnail)
     manifest.pop("vector_counts", None)
+    manifest.pop("georeferenced", None)
     loaded = _load_assets(archive, manifest)
     return {"name": _safe_name(manifest.get("name", Path(filename).stem)),
-            "vector_counts": manifest.get("vector_counts"),
+            "vector_counts": manifest.get("vector_counts"), "georeferenced": manifest.get("georeferenced", False),
             "spec": loaded.to_dict(), "ui": _safe_ui(manifest.get("ui")), "thumbnail": thumbnail.hex()}
 
 
@@ -277,6 +280,8 @@ def _safe_ui(raw):
     safe = {"previewRes": preview if preview in (768, 1024, 1536) else 1024,
             "exportRes": export if export in (2048, 4096, 8192) else 4096,
             "exportBits": bits if bits in (8, 16) else 8}
+    if ui.get("vectorView") is True:
+        safe["vectorView"] = True
     safe.update(_safe_frame(ui))
     width = ui.get("frameWidth")
     if type(width) is int and 0 < width <= 8192:

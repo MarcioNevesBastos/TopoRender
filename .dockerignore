@@ -9,3 +9,4 @@
 !tests/
 !tests/*.py
 !requirements-docker.txt
+!toporender/web/leaflet-LICENSE.txt

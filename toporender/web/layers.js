@@ -1,5 +1,6 @@
 import { $, state, showToast } from "./state.js";
 import { schedulePreview } from "./preview.js";
+import { zoomTo } from "./vector-view.js";
 import { importFiles } from "./vector-files.js";
 
 const colors = ["#ff884d", "#23cda7", "#569dff", "#c192ff", "#f5ce42", "#ed6598"];
@@ -186,7 +187,9 @@ function editor(layer, index) {
     clip.append(switchInput(layer, "clip", "Recortar terreno"), "Recortar terreno");
     panel.append(numeric(layer, "width", "Espessura (px)", 16), clip);
   }
-  panel.append(actions(layer, index));
+  const zoom = action("zoom", "Enquadrar " + layer.name,
+    () => zoomTo(layer, commit), "Zoom para camada");
+  panel.append(zoom, actions(layer, index));
   return panel;
 }
 

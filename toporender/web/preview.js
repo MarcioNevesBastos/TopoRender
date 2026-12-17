@@ -3,6 +3,12 @@ import { applyTransform, fitViewport, keepFrame } from "./viewport.js";
 import { record } from "./history.js";
 import { formatAltitudeRange } from "./altitude.js";
 
+import { syncView, downloadView, mapImage, usesMap } from "./vector-view.js";
+
+export function projectImage() {
+  return usesMap(state) ? mapImage() : $("stage-img");
+}
+
 const client = crypto.randomUUID();
 let generation = 0;
 let timers = [];
@@ -117,6 +123,8 @@ function invalidate() {
 export function schedulePreview(delay = 35) {
   record();
   invalidate();
+  if (syncView(schedulePreview)) return;
+  updateExportControls();
   const version = generation;
   const sizes = new Map([[384, delay]]);
   if (state.previewRes > 384) sizes.set(Math.min(1024, state.previewRes), 300);
@@ -236,6 +244,7 @@ async function run(output, size) {
 }
 
 export async function runHighResDownload() {
+  if (usesMap(state)) return downloadView();
   const btn = $("download-btn");
   if (state.dem.source === "terrarium" && state.tileEstimate?.downloadable !== true) {
     showToast("Aguarde uma estimativa válida ou reduza a área", true);

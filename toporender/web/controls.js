@@ -36,7 +36,7 @@ async function uploadDemFile(file) {
     validateImportFile(file, DEM_FORMATS, "DEM");
     showToast(`Enviando ${file.name}…`);
     const info = await uploadRawFile(file, "/api/dem/upload");
-    state.dem = { source: "file", path: info.path, bbox: null, label: info.name, elevation_range_m: null };
+    state.dem = { source: "file", georeferenced:info.georeferenced === true, path: info.path, bbox: null, label: info.name, elevation_range_m: null };
     clearElevationRange();
     state.tileEstimate = null;
     $("download-btn").disabled = false;

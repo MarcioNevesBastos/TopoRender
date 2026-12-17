@@ -1,5 +1,6 @@
 import { $, state } from "./state.js";
 import { beginGroup, endGroup } from "./history.js";
+import { navigate, usesMap } from "./vector-view.js";
 import { updateReferenceTransform } from "./compare.js";
 /* ---------------- Viewport Zoom & Pan + Cloud Brush ---------------- */
 
@@ -44,6 +45,11 @@ function zoomAt(factor, cx, cy) {
   applyTransform();
 }
 
+function zoomStep(vp, step) {
+  if (usesMap(state)) return navigate(step);
+  zoomAt(1.3 ** step, vp.clientWidth / 2, vp.clientHeight / 2);
+}
+
 function initViewport(schedulePreview, uploadDemFile) {
   const vp = $("viewport");
   bindPointer(vp, schedulePreview);
@@ -54,9 +60,9 @@ function initViewport(schedulePreview, uploadDemFile) {
     zoomAt(factor, e.clientX - rect.left, e.clientY - rect.top);
   }, { passive: false });
 
-  $("zoom-in").onclick = () => zoomAt(1.3, vp.clientWidth / 2, vp.clientHeight / 2);
-  $("zoom-out").onclick = () => zoomAt(1 / 1.3, vp.clientWidth / 2, vp.clientHeight / 2);
-  $("zoom-fit").onclick = () => fitViewport();
+  $("zoom-in").onclick = () => zoomStep(vp, 1);
+  $("zoom-out").onclick = () => zoomStep(vp, -1);
+  $("zoom-fit").onclick = () => usesMap(state) ? navigate("fit") : fitViewport();
   $("zoom-100").onclick = () => {
     keepFrame();
     state.zoom = 1.0;

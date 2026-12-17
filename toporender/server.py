@@ -108,9 +108,12 @@ class _StudioHandler(BaseHTTPRequestHandler):
             "/": ("index.html", "text/html; charset=utf-8"),
             "/index.html": ("index.html", "text/html; charset=utf-8"),
             "/styles.css": ("styles.css", "text/css; charset=utf-8"),
+            "/leaflet.js": ("leaflet.js", "text/javascript; charset=utf-8"),
+            "/leaflet.css": ("leaflet.css", "text/css; charset=utf-8"),
+            "/leaflet-LICENSE.txt": ("leaflet-LICENSE.txt", "text/plain; charset=utf-8"),
             "/app.js": ("app.js", "text/javascript; charset=utf-8"),
         }
-        for module in ("state", "api", "viewport", "controls", "preview", "history", "projects", "settings", "scene", "compare", "map", "altitude", "vector-files", "layers"):
+        for module in ("state", "api", "viewport", "controls", "preview", "history", "projects", "settings", "scene", "compare", "map", "altitude", "vector-files", "layers", "vector-map", "vector-view"):
             static_map[f"/{module}.js"] = (f"{module}.js", "text/javascript; charset=utf-8")
         if path in static_map:
             fname, ctype = static_map[path]
@@ -218,6 +221,8 @@ class _StudioHandler(BaseHTTPRequestHandler):
         return self._send_json(storage.upload(self.rfile, _sanitize_name(raw), length, formats))
 
     def _dispatch(self, path):
+        if path == "/api/vector/geometry":
+            return self._send_json(studio_inputs.geometry(self._read_json()))
         if path in ("/api/vector/upload", "/api/vector/layers"):
             return self._vector_upload(path)
         if path in ("/api/upload", "/api/dem/upload", "/api/overlay/upload"):

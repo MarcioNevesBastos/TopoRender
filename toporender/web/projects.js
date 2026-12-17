@@ -1,5 +1,5 @@
 import { $, state, buildSpec, showToast } from "./state.js";
-import { schedulePreview, setPendingFrame } from "./preview.js";
+import { schedulePreview, setPendingFrame, projectImage } from "./preview.js";
 import { resetHistory } from "./history.js";
 import { syncSceneUI } from "./scene.js";
 import { refreshPaletteEditor } from "./settings.js";
@@ -12,7 +12,7 @@ let saveTimer;
 let saveRecovery = () => {};
 
 function uiSettings() {
-  return {previewRes: state.previewRes, exportRes: Number($("export-res").value),
+  return {vectorView:state.dem.vectorView, georeferenced:state.dem.georeferenced, previewRes: state.previewRes, exportRes: Number($("export-res").value),
     exportBits: Number($("export-bits").value), name: $("project-name").value,
     frameWidth:state.imgW, zoom: state.zoom, panX: state.panX, panY: state.panY};
 }
@@ -32,6 +32,8 @@ function setScene(spec, ui = {}) {
   state.vector = {path:null, enabled:false, clip:false};
   for (const key of ["preset", "dem", "terrain", "floor", "light", "solar", "style", "clouds", "vector", "cartography"])
     if (spec[key]) state[key] = structuredClone(spec[key]);
+  state.dem.vectorView = ui.vectorView === true;
+  state.dem.georeferenced = ui.georeferenced === true;
   state.solarPosition = null;
   state.dem.elevation_range_m = null;
   state.previewRes = ui.previewRes || spec.render?.long_side || 1024;
@@ -91,11 +93,14 @@ async function refreshRecent() {
 }
 
 async function projectThumbnail() {
-  const image = $("stage-img");
-  if (!image.naturalWidth) return "";
+  const image = projectImage();
+  const width = image.naturalWidth ?? image.width;
+  const height = image.naturalHeight ?? image.height;
+  if (!width || !height) return "";
   const canvas = document.createElement("canvas");
-  canvas.width = Math.min(320, image.naturalWidth);
-  canvas.height = Math.round(canvas.width * image.naturalHeight / image.naturalWidth);
+  const scale = Math.min(1, 320 / Math.max(width, height));
+  canvas.width = Math.max(1, Math.round(width * scale));
+  canvas.height = Math.max(1, Math.round(height * scale));
   canvas.getContext("2d").drawImage(image, 0, 0, canvas.width, canvas.height);
   const blob = await new Promise((resolve) => canvas.toBlob(resolve, "image/jpeg", 0.72));
   if (!blob || blob.size > 512 * 1024) return "";
@@ -159,7 +164,7 @@ async function openFiles(files) {
     if (suffix !== ".toporender") return await importImage(file, suffix);
     const project = await readProject(file);
     if (project.vector_counts) project.spec.vector.counts = project.vector_counts;
-    setScene(project.spec, {...project.ui, name: project.name});
+    setScene(project.spec, {...project.ui, name: project.name, georeferenced:project.georeferenced});
     if (project.thumbnail) $("stage-img").src = "data:image/jpeg;base64," + hexToBase64(project.thumbnail);
     remember({...project, saved_at: project.saved_at || new Date().toISOString(),
       available: true});

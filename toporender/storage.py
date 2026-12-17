@@ -46,8 +46,10 @@ def _dimensions(width, height):
 def _inspect(path, expected):
     if expected == "TIFF":
         import rasterio
+        from .dem import _geotiff_reference
         with rasterio.open(path, driver="GTiff") as src:
             dims = _dimensions(src.width, src.height)
+            dims["georeferenced"] = _geotiff_reference(src, src.width, src.height) is not None
             for _, window in src.block_windows(1):
                 src.read(1, window=window)
             return dims

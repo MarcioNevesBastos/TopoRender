@@ -889,3 +889,99 @@ test("testLayerStyleKeepsEditorAndHistory", async t => {
   assert.equal(state.layers[0].name, "Área de estudo");
   state.layers = [];
 });
+
+test("testAutoVectorView", async () => {
+  const {usesMap} = await import("../web/vector-view.js");
+  const layers = [{path:"a"}];
+  for (const source of ["demo","file"]) {
+    assert.equal(usesMap({layers,dem:{source}}), true);
+    assert.equal(usesMap({layers:[],dem:{source}}), false);
+  }
+  assert.equal(usesMap({layers,dem:{source:"file",georeferenced:true}}), false);
+  assert.equal(usesMap({layers,dem:{source:"terrarium"}}), false);
+  assert.equal(usesMap({layers,dem:{source:"terrarium",vectorView:true}}), true);
+});
+
+function leafletFixture(t) {
+  const seen = {shapes:[], fits:[], requests:[], zoom:3};
+  const saved = {fetch:globalThis.fetch, observer:globalThis.ResizeObserver, L:window.L};
+  t.after(() => {
+    globalThis.fetch = saved.fetch;
+    globalThis.ResizeObserver = saved.observer;
+    window.L = saved.L;
+    state.layers = [];
+    state.dem.vectorView = false;
+  });
+  const add = {addTo(){return this;}};
+  const bounds = {isValid:()=>true, getWest:()=>-44, getEast:()=>-43, getNorth:()=>-18, getSouth:()=>-20};
+  const map = {setView(){},on(){},invalidateSize(){},getCenter:()=>({lat:-19,lng:-43}),
+    getZoom:()=>seen.zoom, setZoom:n=>{seen.zoom=n;}, getBounds:()=>bounds,
+    fitBounds:b=>seen.fits.push(b)};
+  globalThis.ResizeObserver = class { constructor(fn){this.fn=fn;} observe(){this.fn();} };
+  window.L = {map:()=>map, control:{attribution:()=>add}, canvas:()=>({}),
+    featureGroup:()=>({...add,clearLayers(){seen.shapes=[];},getBounds:()=>bounds}),
+    circleMarker:(_,style)=>style,
+    geoJSON:(shapes,options)=>({getBounds:()=>bounds,addTo(){
+      for (const geometry of shapes) seen.shapes.push({
+        ...options.style({geometry}), radius:options.pointToLayer().radius,
+      });
+    }}),
+    tileLayer:url=>({...add,remove(){seen.removed=true;},once(_,fn){seen.error=fn;seen.url=url;}})};
+  globalThis.fetch = async (url,opts) => {
+    seen.requests.push(url);
+    if (JSON.parse(opts.body).path === "missing") return reply({error:"Ausente"},400);
+    return reply([{type:"Point"}, {type:"MultiPolygon"}]);
+  };
+  return seen;
+}
+
+test("testOfflineVectorInteraction", async t => {
+  t.mock.timers.enable({apis:["setTimeout","setInterval"]});
+  const seen = leafletFixture(t);
+  const {syncView,zoomTo,downloadView} = await import("../web/vector-view.js");
+  const {navigate,mapArea} = await import("../web/vector-map.js");
+  const points = {path:"mixed",kind:"point",visible:true,radius:8,opacity:75,color:"#ff0000"};
+  state.layers = [points, {...points,kind:"polygon",width:3,color:"#00ff00"}];
+  state.dem = {source:"demo"};
+  assert.equal(syncView(schedulePreview), true);
+  await flush();
+  assert.deepEqual(seen.requests, ["/api/vector/geometry"]);
+  assert.deepEqual(seen.shapes.map(x=>x.color), ["#00ff00","#ff0000"]);
+  assert.equal(seen.shapes[1].fillOpacity, .75);
+  assert.equal(seen.shapes[1].radius, 8);
+  assert.equal(seen.shapes[0].weight, 3);
+  assert.equal(seen.fits.length, 1);
+  assert.equal(seen.url, undefined);
+  points.visible = false;
+  syncView(schedulePreview);
+  await flush();
+  assert.equal(seen.shapes.length, 1);
+  zoomTo(points, schedulePreview);
+  await flush();
+  assert.equal(points.visible, true);
+  assert.equal(seen.fits.length, 2);
+  assert.equal(seen.requests.length, 1);
+  $("fit-layers").click();
+  navigate(1);
+  assert.equal(seen.zoom, 4);
+  assert.deepEqual(mapArea(),[-44,-20,-43,-18]);
+  t.mock.method($("src-bbox"), "click", () => { seen.opened = true; });
+  $("dem-source").scrollIntoView = () => {};
+  $("area-terrain").click();
+  assert.equal(seen.opened, true);
+  assert.deepEqual(["w","s","e","n"].map(k => Number($("bbox-"+k).value)), mapArea());
+  $("vector-map").querySelectorAll = () => [element()];
+  downloadView();
+  $("mode-osm").click();
+  assert.match(seen.url, /tile.openstreetmap.org/);
+  seen.error();
+  assert.equal(seen.removed, true);
+  assert.match($("toast").textContent,/indisponível/);
+  state.layers = [{...points,path:"missing"}];
+  syncView(schedulePreview);
+  await flush();
+  assert.equal($("toast").textContent,"Ausente");
+  state.dem = {source:"file",georeferenced:true};
+  $("mode-terrain").click();
+  assert.equal($("vector-map").hidden, true);
+});

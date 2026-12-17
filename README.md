@@ -130,9 +130,18 @@ o Studio separa os dois tipos para que você possa editá-los independentemente.
   **Remover** retira a camada da cena e preserva o arquivo original.
 - Marque **Recortar terreno** em uma camada de polígonos. Só uma camada
   recorta o terreno por vez. Ocultar seu contorno mantém o recorte ativo.
-- Para visualizar os vetores, use um DEM georreferenciado que cubra a área.
-  Cada projeto aceita até 64 camadas vetoriais. A prévia e as exportações
-  usam a mesma ordem, visibilidade e aparência.
+- **Vetorial 2D** abre automaticamente sem um terreno georreferenciado.
+  O Leaflet incluído no Studio enquadra os vetores em fundo neutro e funciona
+  sem internet. Use **Zoom para camada** ou **Enquadrar camadas** para navegar.
+  Cada projeto aceita até 64 camadas. O PNG 2D inclui os vetores visíveis na
+  área exibida e exclui o mapa-base.
+- **Mapa** adiciona o fundo do [OpenStreetMap](https://www.openstreetmap.org/copyright).
+  A consulta online revela ao provedor a região e o zoom dos blocos solicitados.
+  Os arquivos e atributos permanecem locais. Se a conexão falhar, o Studio
+  volta ao fundo neutro.
+- **Relevo** exige um DEM com CRS e transformação válidos que cubra a área.
+  Importe um GeoTIFF georreferenciado ou use **Gerar relevo desta área**
+  para preparar uma consulta online ao Terrarium.
 
 - **Shapefile** — Selecione juntos `area.shp`, `area.shx` e `area.dbf` ou
   coloque esses arquivos na raiz de um ZIP. Inclua `area.prj` para coordenadas
