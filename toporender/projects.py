@@ -12,8 +12,10 @@ from PIL import Image
 
 from . import VERSION, storage, vectors
 from .config import parse_spec
+from .layers import MAX_LAYERS
 
-FORMAT_VERSION = 2
+FORMAT_VERSION = 3
+VERSIONS = (1, 2, FORMAT_VERSION)
 MAX_PROJECT_BYTES = 1024 ** 3
 MAX_MANIFEST_BYTES = 4 * 1024 ** 2
 MAX_UPLOAD_BYTES = storage.MAX_UPLOAD_BYTES
@@ -67,6 +69,20 @@ def _validate_thumbnail(data):
         raise ValueError("Miniatura JPEG inválida") from exc
 
 
+def _pack_layers(layers, files):
+    paths = {}
+    total = sum(map(len, files.values()))
+    for layer in layers:
+        source = layer["path"]
+        if source not in paths:
+            total += Path(source).stat().st_size
+            if total > MAX_PROJECT_BYTES:
+                raise ValueError("Projeto excede 1 GiB")
+            _asset({"vector": layer}, "vector", f"layer-{len(paths)}", files)
+            paths[source] = layer["path"]
+        layer["path"] = paths[source]
+
+
 def create(name, raw_spec, thumbnail=b"", ui=None):
     parsed = parse_spec(raw_spec)
     spec = parsed.to_dict()
@@ -75,18 +91,24 @@ def create(name, raw_spec, thumbnail=b"", ui=None):
     _asset(spec, "dem", "terrain", files)
     _asset(spec, "style", "overlay", files)
     _asset(spec, "vector", "vector", files)
+    _pack_layers(spec["layers"], files)
     _validate_thumbnail(thumbnail)
-    manifest = json.dumps({"format": FORMAT_VERSION, "app": VERSION, "name": _safe_name(name),
+    version = FORMAT_VERSION if parsed.layers else 2
+    manifest = json.dumps({"format": version, "app": VERSION, "name": _safe_name(name),
                            "saved_at": datetime.now(timezone.utc).isoformat(), "spec": spec,
                            "ui": _safe_ui(ui)},
                           ensure_ascii=False).encode()
     if len(manifest) > MAX_MANIFEST_BYTES:
         raise ValueError("Manifesto excede 4 MiB")
+    if sum(map(len, files.values())) + len(manifest) + len(thumbnail) > MAX_PROJECT_BYTES:
+        raise ValueError("Conteúdo do projeto excede o limite")
     out = io.BytesIO()
     with zipfile.ZipFile(out, "w", compression=zipfile.ZIP_DEFLATED, compresslevel=3) as archive:
         archive.writestr("manifest.json", manifest)
         for filename, data in files.items():
-            archive.writestr(filename, data)
+            # Repetitive coordinates can exceed the reader's compression ratio guard.
+            method = zipfile.ZIP_STORED if len(data) > 1024 ** 2 else zipfile.ZIP_DEFLATED
+            archive.writestr(filename, data, compress_type=method)
         if thumbnail:
             archive.writestr("thumbnail.jpg", thumbnail)
     content = out.getvalue()
@@ -124,7 +146,7 @@ def _read_archive(stream, length):
 
 def _validate_archive_entries(entries):
     names = {entry.filename for entry in entries}
-    if len(entries) > 5 or len(names) != len(entries):
+    if len(entries) > MAX_LAYERS + 4 or len(names) != len(entries):
         raise ValueError("Estrutura de projeto inválida")
     total = 0
     for entry in entries:
@@ -144,7 +166,7 @@ def _validate_archive_entry(entry):
         raise ValueError("Projeto criptografado não é aceito")
     if entry.file_size > MAX_UPLOAD_BYTES + MAX_MANIFEST_BYTES:
         raise ValueError("Conteúdo do projeto excede o limite")
-    if entry.filename == "assets/vector.geojson" and entry.file_size > vectors.MAX_VECTOR_EXPANDED_BYTES:
+    if entry.filename.endswith(".geojson") and entry.file_size > vectors.MAX_VECTOR_EXPANDED_BYTES:
         raise ValueError("Vetor do projeto excede 100 MiB")
     if entry.file_size > 1024 ** 2 and entry.file_size / max(entry.compress_size, 1) > 100:
         raise ValueError("Taxa de compressão do projeto é excessiva")
@@ -172,6 +194,7 @@ def _restore_asset(archive, manifest, key, filename):
     data = archive.read(value)
     if key == "vector":
         info = vectors.import_vector(io.BytesIO(data), len(data), "vector.geojson")
+        manifest["vector_counts"] = info.counts
         path = info.path
     else:
         info = storage.upload(io.BytesIO(data), Path(value).name, len(data))
@@ -182,21 +205,45 @@ def _restore_asset(archive, manifest, key, filename):
 def load(stream, length, filename):
     archive, manifest, entries = _read_archive(stream, length)
     version = manifest.get("format")
-    if version not in (1, FORMAT_VERSION) or not isinstance(manifest.get("spec"), dict):
+    if version not in VERSIONS or not isinstance(manifest.get("spec"), dict):
         raise ValueError("Versão de projeto não suportada")
     allowed = {"manifest.json", "thumbnail.jpg", "assets/terrain.tif", "assets/terrain.tiff",
                "assets/terrain.png", "assets/overlay.tif", "assets/overlay.tiff", "assets/overlay.png",
                "assets/overlay.jpg", "assets/overlay.jpeg", "assets/overlay.webp"}
-    if version == FORMAT_VERSION:
+    if version == 2:
         allowed.add("assets/vector.geojson")
+    parsed = parse_spec(manifest["spec"])
+    allowed.update(_layer_entries(parsed.layers, version, entries))
     if entries - allowed:
         raise ValueError("O projeto contém arquivos inesperados")
     thumbnail = archive.read("thumbnail.jpg") if "thumbnail.jpg" in entries else b""
     _validate_thumbnail(thumbnail)
-    parse_spec(manifest["spec"])
+    manifest.pop("vector_counts", None)
     loaded = _load_assets(archive, manifest)
     return {"name": _safe_name(manifest.get("name", Path(filename).stem)),
+            "vector_counts": manifest.get("vector_counts"),
             "spec": loaded.to_dict(), "ui": _safe_ui(manifest.get("ui")), "thumbnail": thumbnail.hex()}
+
+
+def _layer_entries(layers, version, entries):
+    if bool(layers) != (version == FORMAT_VERSION):
+        raise ValueError("Versão de camadas inválida")
+    paths = {layer.path for layer in layers}
+    expected = {f"assets/layer-{index}.geojson" for index in range(len(paths))}
+    if paths != expected or not paths <= entries:
+        raise ValueError("Recurso de camada ausente ou inválido")
+    return paths
+
+
+def _restore_layers(archive, layers, created):
+    restored = {}
+    for layer in layers:
+        key = layer["path"]
+        if key not in restored:
+            _restore_asset(archive, {"spec": {"vector": layer}}, "vector", key)
+            restored[key] = layer["path"]
+            created.append(Path(layer["path"]))
+        layer["path"] = restored[key]
 
 
 def _load_assets(archive, manifest):
@@ -208,6 +255,7 @@ def _load_assets(archive, manifest):
             if value:
                 _restore_asset(archive, manifest, key, value)
                 created.append(Path(manifest["spec"][key][attr]))
+        _restore_layers(archive, manifest["spec"].get("layers", []), created)
         loaded = parse_spec(manifest["spec"])
         storage.validate_paths(loaded)
         return loaded
@@ -230,6 +278,9 @@ def _safe_ui(raw):
             "exportRes": export if export in (2048, 4096, 8192) else 4096,
             "exportBits": bits if bits in (8, 16) else 8}
     safe.update(_safe_frame(ui))
+    width = ui.get("frameWidth")
+    if type(width) is int and 0 < width <= 8192:
+        safe["frameWidth"] = width
     return safe
 
 
@@ -266,13 +317,18 @@ def _recent_item(path):
 
 def _recent_assets_available(manifest, names):
     version = manifest.get("format")
-    if version not in (1, FORMAT_VERSION) or not isinstance(manifest.get("spec"), dict):
+    if version not in VERSIONS or not isinstance(manifest.get("spec"), dict):
         return False
     spec = manifest["spec"]
     if not _assets_present(spec, names, (("dem", "path"), ("style", "overlay_path"))):
         return False
-    if version == FORMAT_VERSION and not _assets_present(spec, names, (("vector", "path"),)):
+    if version == 2 and not _assets_present(spec, names, (("vector", "path"),)):
         return False
+    if version == FORMAT_VERSION:
+        try:
+            _layer_entries(parse_spec(spec).layers, version, names)
+        except (TypeError, ValueError):
+            return False
     return True
 
 

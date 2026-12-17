@@ -36,7 +36,7 @@
 
     <div class="project-actions" aria-label="Projeto">
       <label class="filename"><svg class="glyph" aria-hidden="true" viewBox="0 0 24 24"><use href="#ico-file"/></svg><input id="project-name" aria-label="Nome do projeto" value="Meu Projeto" maxlength="80"><span>.toporender</span></label>
-      <input id="project-file" type="file" accept=".toporender,.zip" hidden>
+      <input id="project-file" type="file" multiple accept=".toporender" hidden>
       <button type="button" class="btn btn-ghost" id="project-open"><svg class="glyph" aria-hidden="true" viewBox="0 0 24 24"><use href="#ico-folder"/></svg>Abrir</button>
       <button type="button" class="btn btn-secondary" id="project-save"><svg class="glyph" aria-hidden="true" viewBox="0 0 24 24"><use href="#ico-save"/></svg>Salvar</button>
       <button type="button" class="btn btn-ghost" id="undo" title="Desfazer (Ctrl+Z)" disabled><svg class="glyph" aria-hidden="true" viewBox="0 0 24 24"><use href="#ico-undo"/></svg>Desfazer</button>
@@ -111,6 +111,7 @@
       <h2>Ferramentas</h2>
       <nav class="tabs" role="tablist">
         <button type="button" class="tab is-active" data-tab="terrain" role="tab"><svg class="glyph" aria-hidden="true" viewBox="0 0 24 24"><use href="#ico-mount"/></svg>Terreno</button>
+        <button type="button" id="nav-layers" class="tab" data-tab="layers" role="tab"><svg class="glyph" aria-hidden="true" viewBox="0 0 24 24"><use href="#ico-layers"/></svg>Camadas</button>
         <button type="button" class="tab" data-tab="style" role="tab"><svg class="glyph" aria-hidden="true" viewBox="0 0 24 24"><use href="#ico-layers"/></svg>Estilo</button>
         <button type="button" class="tab" data-tab="light" role="tab"><svg class="glyph" aria-hidden="true" viewBox="0 0 24 24"><use href="#ico-sun"/></svg>Luz</button>
         <button type="button" class="tab" data-tab="clouds" role="tab"><svg class="glyph" aria-hidden="true" viewBox="0 0 24 24"><use href="#ico-cloud"/></svg>Nuvens</button>
@@ -166,6 +167,18 @@
         <div id="favorites-list"></div>
       </section>
       <div class="sidebar-body">
+        <details class="tab-pane" id="pane-layers">
+          <summary><svg class="glyph" aria-hidden="true" viewBox="0 0 24 24"><use href="#ico-layers"/></svg>Camadas <span id="layer-count">0</span></summary>
+          <div class="group" id="vector-layer">
+            <div class="layer-toolbar">
+              <button type="button" class="btn btn-secondary" id="vector-upload-btn">+ Importar vetor</button>
+              <span id="vector-status" role="status"></span>
+            </div>
+            <input type="file" id="vector-file-input" multiple accept=".geojson,.json,.zip,.shp,.shx,.dbf,.prj,.cpg,.kml,.kmz,.gpkg" hidden>
+            <div id="layer-list" role="list" aria-label="Camadas vetoriais"></div>
+            <p id="layer-hint" class="hint">Importe um vetor sobre um terreno georreferenciado. Para Shapefile, selecione .shp, .shx e .dbf juntos ou use um ZIP.</p>
+          </div>
+        </details>
         <!-- TAB 1: TERRENO -->
         <details open class="tab-pane is-active" id="pane-terrain"><summary><svg class="glyph" aria-hidden="true" viewBox="0 0 24 24"><use href="#ico-mount"/></svg>Terreno</summary>
           <div class="group">
@@ -233,22 +246,6 @@
               </div>
               <button type="button" class="btn btn-secondary btn-full" id="apply-bbox">Carregar Área (Terrarium)</button>
             </div>
-          </details>
-          <details class="group" id="vector-layer">
-            <summary>Limites vetoriais</summary>
-            <div class="btn-row">
-              <button type="button" class="btn btn-secondary" id="vector-upload-btn">Importar vetor</button>
-              <button type="button" class="btn btn-ghost" id="vector-clear-btn" hidden>Remover</button>
-            </div>
-            <input type="file" id="vector-file-input" multiple accept=".geojson,.json,.zip,.shp,.shx,.dbf,.prj,.cpg,.kml,.kmz,.gpkg" hidden>
-            <div class="status-note" id="vector-status" role="status">Nenhum limite carregado</div>
-            <label class="check"><input type="checkbox" id="vector-enabled" disabled>
-              <span>Exibir contornos</span>
-            </label>
-            <label class="check"><input type="checkbox" id="vector-clip" disabled>
-              <span>Recortar terreno pelo polígono</span>
-            </label>
-            <p class="hint">GeoJSON com CRS, KML, KMZ, GeoPackage ou Shapefile. Para Shapefile, envie o ZIP ou selecione juntos .shp, .shx e .dbf. O .prj é opcional para coordenadas geográficas. São aceitos pontos e polígonos. Os dados ficam no armazenamento local do Studio.</p>
           </details>
           <details class="group" id="cartography-controls">
             <summary>Elementos cartográficos</summary>

@@ -20,16 +20,21 @@ def validate_paths(spec):
     root = APP_HOME / "uploads"
     assets = ((spec.dem.path, set(FORMATS)), (spec.style.overlay_path, set(FORMATS)),
               (spec.vector.path, {".geojson"}))
+    assets += tuple((layer.path, {".geojson"}) for layer in spec.layers)
     for value, formats in assets:
-        if not value:
-            continue
-        path = Path(value)
-        if path.parent != root or root.is_symlink() or path.is_symlink() or not path.is_file():
-            raise ValueError("Use um arquivo enviado ao Studio")
-        if path.suffix.lower() not in formats:
-            raise ValueError("Arquivo não permitido")
-        if path.suffix.lower() == ".geojson" and path.stat().st_size > MAX_VECTOR_BYTES:
-            raise ValueError("Vetor excede 100 MiB")
+        _validate_asset(root, value, formats)
+
+
+def _validate_asset(root, value, formats):
+    if not value:
+        return
+    path = Path(value)
+    if path.parent != root or root.is_symlink() or path.is_symlink() or not path.is_file():
+        raise ValueError("Use um arquivo enviado ao Studio")
+    if path.suffix.lower() not in formats:
+        raise ValueError("Arquivo não permitido")
+    if path.suffix.lower() == ".geojson" and path.stat().st_size > MAX_VECTOR_BYTES:
+        raise ValueError("Vetor excede 100 MiB")
 
 
 def _dimensions(width, height):

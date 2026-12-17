@@ -130,6 +130,21 @@ export function schedulePreview(delay = 35) {
   }
 }
 
+function updateFrame(previousWidth) {
+  if (pendingFrame) {
+    keepFrame();
+    ({zoom: state.zoom, panX: state.panX, panY: state.panY} = pendingFrame);
+    if (pendingFrame.frameWidth) state.zoom *= pendingFrame.frameWidth / state.imgW;
+    pendingFrame = null;
+    applyTransform();
+  } else if (!state.fittedOnce) fitViewport(state.dem.source === "demo");
+  else {
+    state.zoom *= previousWidth / state.imgW;
+    applyTransform();
+  }
+  state.fittedOnce = true;
+}
+
 async function display(response, job) {
   if (!exportControlsBound) {
     $("export-format").addEventListener("change", updateExportControls);
@@ -153,17 +168,7 @@ async function display(response, job) {
     $("compare-before").style.width = state.imgW + "px";
     $("compare-before").style.height = state.imgH + "px";
     $("stage-img").src = url;
-    if (pendingFrame) {
-      keepFrame();
-      ({zoom: state.zoom, panX: state.panX, panY: state.panY} = pendingFrame);
-      pendingFrame = null;
-      applyTransform();
-    } else if (!state.fittedOnce) fitViewport(state.dem.source === "demo");
-    else {
-      state.zoom *= previousWidth / state.imgW;
-      applyTransform();
-    }
-    state.fittedOnce = true;
+    updateFrame(previousWidth);
     if (lastUrl) URL.revokeObjectURL(lastUrl);
     lastUrl = url;
     const ms = response.headers.get("X-Render-Ms");

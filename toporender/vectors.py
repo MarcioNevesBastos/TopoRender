@@ -7,6 +7,7 @@ import secrets
 from dataclasses import dataclass
 from pathlib import Path
 
+import cv2
 import numpy as np
 from rasterio.crs import CRS
 from rasterio.errors import CRSError, RasterioError
@@ -30,6 +31,7 @@ class VectorUpload:
     path: str
     feature_count: int
     source_crs: str
+    counts: dict
 
 
 def import_vector(stream, length: int, filename: str, layer=None) -> VectorUpload:
@@ -50,8 +52,8 @@ def _normalize(items, source):
     return _save([_validated_feature(item, source) for item in items], source)
 
 
-def list_layers(stream, length):
-    return vector_sources.list_layers(_read_payload(stream, length))
+def list_layers(stream, length, *, describe=False):
+    return vector_sources.list_layers(_read_payload(stream, length), describe=describe)
 
 
 def import_parts(stream, length, header):
@@ -70,7 +72,9 @@ def import_parts(stream, length, header):
 def _save(features, source):
     canonical = _canonical_geojson(_limit_features(features))
     path = _persist(canonical)
-    return VectorUpload(str(path), len(features), source.to_string())
+    points = sum(item["geometry"]["type"] in ("Point", "MultiPoint") for item in features)
+    counts = {"point": points, "polygon": len(features) - points}
+    return VectorUpload(str(path), len(features), source.to_string(), counts)
 
 
 def _read_payload(stream, length):
@@ -228,21 +232,44 @@ def vector_mask(path: str, reference: SpatialReference) -> np.ndarray:
     return np.ascontiguousarray(mask)
 
 
+def _draw_markers(points, reference):
+    pixels = rasterize(points, out_shape=(reference.height, reference.width),
+                       transform=reference.transform, dtype="uint8")
+    radius = min(16, max(4, round(max(pixels.shape) / 256)))
+    size = 2 * radius + 1
+    disk = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (size, size))
+    cv2.dilate(pixels, disk, dst=pixels)
+    return pixels
+
+
+def _split_geometries(geometries):
+    points, polygons = [], []
+    for item in geometries:
+        if item.geom_type in ("Point", "MultiPoint"):
+            points.append(mapping(item))
+        else:
+            polygons.append(item)
+    return points, polygons
+
+
 def vector_outline(path: str, reference: SpatialReference) -> np.ndarray:
-    """Rasterize point locations or polygon boundaries on the same grid."""
+    """Draw point markers and polygon edges separately, preserving thin boundaries."""
     if not path or not Path(path).is_file():
         raise ValueError("O arquivo vetorial não está disponível")
-    geometries = _projected_geometries(path, reference)
-    if geometries and all(item.geom_type in ("Point", "MultiPoint") for item in geometries):
-        outline = rasterize(((mapping(item), 1) for item in geometries),
-                            out_shape=(reference.height, reference.width), transform=reference.transform,
-                            fill=0, all_touched=True, dtype="uint8").astype(bool)
-    else:
-        outline = rasterize(((mapping(item.boundary), 1) for item in geometries),
-                            out_shape=(reference.height, reference.width), transform=reference.transform,
-                            fill=0, all_touched=True, dtype="uint8").astype(bool)
-    if not outline.any() and not any(geometry_mask([mapping(item)],
-            out_shape=(reference.height, reference.width), transform=reference.transform,
-            invert=True).any() for item in geometries):
-        raise ValueError("O polígono não tem interseção com o terreno")
-    return np.ascontiguousarray(outline)
+    points, polygons = _split_geometries(_projected_geometries(path, reference))
+    pixels = _draw_markers(points, reference) if points else None
+    if polygons:
+        pixels = rasterize((mapping(item.boundary) for item in polygons), out=pixels,
+                           out_shape=(reference.height, reference.width),
+                           transform=reference.transform, all_touched=True, dtype="uint8")
+    if pixels is None or not (pixels.any() or _covers_grid(polygons, reference)):
+        raise ValueError("O vetor não tem interseção com o terreno")
+    return pixels.view(np.bool_)
+
+
+def _covers_grid(polygons, reference):
+    if not polygons:
+        return False
+    return geometry_mask([mapping(item) for item in polygons],
+                         out_shape=(reference.height, reference.width),
+                         transform=reference.transform, invert=True).any()

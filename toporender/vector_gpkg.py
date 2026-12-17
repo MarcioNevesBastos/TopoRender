@@ -49,9 +49,14 @@ def _layers(db):
     return names
 
 
-def list_layers(payload):
+def list_layers(payload, *, describe=False):
     with _package(payload) as db:
-        return _layers(db)
+        names = _layers(db)
+        if not describe:
+            return names
+        empty = [index for index, name in enumerate(names)
+                 if db.execute(f"SELECT 1 FROM {_identifier(name)} LIMIT 1").fetchone() is None]
+        return {"layers": names, "empty": empty}
 
 
 def _select(names, index):

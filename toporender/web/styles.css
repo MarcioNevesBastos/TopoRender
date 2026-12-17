@@ -904,3 +904,36 @@ input[type=range] { accent-color:var(--accent) }
 .vector-layer::backdrop { background: rgb(0 0 0 / 55%); }
 .vector-layer select { display: block; width: 100%; margin: 10px 0 16px; }
 .vector-layer button + button { margin-left: 8px; }
+
+/* Camadas vetoriais */
+#layer-count,.layer-clip { color:var(--accent);font-size:12px }
+.layer-toolbar,.layer-head,.layer-actions { display:flex;align-items:center;gap:8px }
+.layer-toolbar { justify-content:space-between;flex-wrap:wrap;margin-bottom:8px }
+#vector-status,.layer-title small { color:var(--muted);font-size:12px }
+.layer-row { border-top:1px solid var(--border) }
+.layer-head input,.layer-options input { accent-color:var(--accent);width:16px;height:16px;flex:none }
+.layer-head .btn { display:flex;flex:1;min-width:0;align-items:center;gap:9px;padding:9px 4px;text-align:left }
+.layer-head .btn:after { content:'⌄';color:var(--muted) }
+.layer-head .btn[aria-expanded=true]:after { transform:rotate(180deg) }
+.layer-head input:not(:checked)+button { opacity:.68 }
+.layer-swatch { flex:none;width:12px;height:12px;border-radius:50%;background:currentColor }
+.layer-swatch.polygon { border-radius:2px;border:2px solid;background:none }
+.layer-title { display:grid;flex:1;min-width:0;gap:3px }
+.layer-title>* { overflow:hidden;white-space:nowrap;text-overflow:ellipsis }
+.layer-title strong { font-size:13px;font-weight:600 }
+.layer-editor { background:var(--surface);padding:10px;border-radius:var(--radius);margin-bottom:8px }
+.layer-editor .field { margin:0 0 7px;gap:5px;flex-wrap:wrap }
+.layer-editor input[type=text],.layer-editor input[type=number] {
+  background:var(--bg);border:1px solid var(--border);color:var(--text);min-width:0;
+  width:60px;font:inherit;padding:5px;border-radius:4px
+}
+.layer-editor input[type=text] { flex:1 }
+.layer-editor .field span,.layer-editor .check { font-size:13px }
+.layer-actions { margin-top:8px;gap:4px;flex-wrap:wrap }
+.layer-actions .btn { font-size:18px;padding:4px 10px;border:1px solid var(--border) }
+.layer-actions .btn:last-child { margin-left:auto;font-size:12px;padding:7px }
+.layer-options { margin:10px 0 16px;max-height:50vh;overflow:auto }
+.layer-options .check { margin:0;padding:8px;overflow-wrap:anywhere }
+.layer-options .check:hover { background:var(--surface-hi) }
+.layer-options .check:has(input:disabled) { opacity:.62;cursor:not-allowed }
+.layer-head .btn:focus-visible,.layer-actions button:focus-visible { outline:2px solid var(--accent) }

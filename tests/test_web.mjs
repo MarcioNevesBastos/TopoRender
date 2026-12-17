@@ -31,6 +31,8 @@ function element() {
 const html = readFileSync("web/index.html", "utf8");
 const ids = new Map([...html.matchAll(/ id="([^"]+)"/g)].map(m => [m[1], element()]));
 for (const match of html.matchAll(/<[^>]*\sid="([^"]+)"[^>]*>/g)) {
+  const accept = match[0].match(/\saccept="([^"]*)"/);
+  if (accept) ids.get(match[1]).accept = accept[1];
   const value = match[0].match(/\svalue="([^"]*)"/);
   if (value) ids.get(match[1]).value = value[1];
 }
@@ -100,7 +102,7 @@ function reply(data, status = 200, headers = {}) {
   return new Response(JSON.stringify(data), {status, headers: {"X-Render-Ms":"42", ...headers}});
 }
 
-globalThis.fetch = async (url, options) => {
+function renderResponse(url, options) {
   if (url.endsWith("/tiles/estimate")) {
     estimates.push(JSON.parse(options.body));
     if (estimateFails) return reply({error:"offline"},503);
@@ -117,6 +119,9 @@ globalThis.fetch = async (url, options) => {
       filename:`render.${format === "geotiff" ? "tif" : "png"}`,format,
       width:192,height:160,total_ms:32});
   }
+}
+
+function projectResponse(url) {
   if (url.endsWith("catalog")) return reply(catalog);
   if (url.endsWith("projects") ) return failProjectList ? reply([],503) : reply(recentRows);
   if (url.endsWith("validate")) return failValidate ? reply({error:"Arquivo ausente"},400) : reply({ok:true});
@@ -126,6 +131,9 @@ globalThis.fetch = async (url, options) => {
     : reply({id:"a2",name:"Imported",spec:{render:{long_side:768,quality:"fast"},
       cartography:{contours_enabled:true,contour_interval_m:25}},
       ui:{previewRes:768,zoom:2.5,panX:12,panY:14}});
+}
+
+function statusResponse(url) {
   if (url.endsWith("status")) {
     if (failStatusError) throw new Error("offline");
     return failStatus ? reply({},503) : reply({cpu_percent:0,ram_mib:200});
@@ -133,13 +141,20 @@ globalThis.fetch = async (url, options) => {
   if (url.startsWith("/api/projects/")) return failRecentDownload
     ? reply({error:"Projeto recente indisponível"},404)
     : new Response(new Blob([new Uint8Array([1,2,3])]));
+}
+
+function assetResponse(url) {
   if (url.endsWith("vector/upload")) return failVectorUpload
     ? reply({error:"GeoJSON inválido"},400)
-    : reply({path:"district.geojson", name:"district.geojson", feature_count:2, source_crs:"EPSG:4326"});
+    : reply({path:"district.geojson", name:"district.geojson", counts:{polygon:2}, feature_count:2, source_crs:"EPSG:4326"});
   if (url.endsWith("upload")) return reply({path:"uploaded", width:16, height:16});
   if (url.endsWith("storage")) return reply({tiles:1048576});
   if (url.includes("/jobs/")) return reply({stage:"Luz", percent:33, eta:2});
-  return reply({width:192, height:160, total_ms:32});
+}
+
+globalThis.fetch = async (url, options) => {
+  return renderResponse(url, options) || projectResponse(url) || statusResponse(url)
+    || assetResponse(url) || reply({width:192, height:160, total_ms:32});
 };
 
 test("test_preview_order_and_progress", async t => {
@@ -181,11 +196,15 @@ test("test_preview_order_and_progress", async t => {
 test("test_export_format_tracks_georeference_and_requests_geotiff", async t => {
   t.mock.timers.enable({apis:["setTimeout", "setInterval"]});
   state.previewRes = 384;
+  const {setPendingFrame} = await import("../web/preview.js");
+  setPendingFrame({zoom:0.75, panX:15, panY:25, frameWidth:768});
   schedulePreview();
   t.mock.timers.tick(40);
   const request = requests.at(-1);
   request.resolve(reply({}, 200, {"X-Georeferenced":"true", "X-Elevation-Min-M":"-200", "X-Elevation-Max-M":"3614"}));
   await flush();
+  assert.equal(state.zoom * state.imgW, 576);
+  assert.deepEqual([state.panX, state.panY], [15,25]);
   assert.equal($("export-geotiff").disabled, false);
   assert.deepEqual(state.dem.elevation_range_m, [-200, 3614]);
   $("export-format").value = "geotiff";
@@ -260,18 +279,20 @@ test("test_vector_upload_failure_preserves_layer_and_native_controls", async t =
   failVectorUpload = false;
   $("vector-file-input").onchange({target:{files:[{name:"district.geojson"}]}});
   await flush();
-  assert.equal(state.vector.path, "district.geojson");
-  assert.equal(state.vector.enabled, true);
-  $("vector-enabled").onchange({target:{checked:false}});
-  assert.equal(state.vector.enabled, false);
-  $("vector-enabled").onchange({target:{checked:true}});
-  assert.equal(state.vector.enabled, true);
-  $("vector-clip").onchange({target:{checked:true}});
-  assert.equal(state.vector.clip, true);
-  $("vector-clip").onchange({target:{checked:false}});
-  assert.equal(state.vector.clip, false);
-  $("vector-clear-btn").click();
-  assert.equal(state.vector.path, null);
+  assert.equal(state.layers[0].path, "district.geojson");
+  assert.equal(state.layers[1].path, previous.path);
+  assert.equal(state.layers[1].clip, true);
+  changeLayer("visible", false);
+  assert.equal(state.layers[0].visible, false);
+  changeLayer("visible", true);
+  changeLayer("clip", true);
+  assert.deepEqual(state.layers.map(layer => layer.clip), [true, false]);
+  changeLayer("clip", false);
+  assert.equal(state.layers[0].clip, false);
+  layerControl("remove").click();
+  assert.equal(state.layers.length, 1);
+  layerControl("remove").click();
+  assert.equal(state.layers.length, 0);
 });
 
 test("test_cartography_controls_update_the_render_spec", t => {
@@ -685,32 +706,186 @@ test("testGpkgLayerCancelAndSelection", async t => {
   const {importFiles} = await import("../web/vector-files.js");
   const {uploadVectorFile} = await import("../web/controls.js");
   const file = new File(["sample"], "area.GPKG");
-  const original = state.vector;
+  const original = state.layers;
+  const choose = mockImportDialog(t);
+  const layers = ["one","two"];
+  globalThis.fetch = async (url, opts) => ({ok:true, json:async () =>
+    url.endsWith("/layers") ? {layers} : {choice:opts.headers["X-Vector-Layer"]}});
+  await uploadVectorFile(file);
+  assert.equal(state.layers, original);
+  choose(1);
+  assert.equal((await importFiles([file]))[0].choice, "1");
+  layers.pop();
+  assert.equal((await importFiles([file]))[0].choice, "0");
+  globalThis.fetch = async () => ({ok:false, json:async () => ({error:"Inválido"})});
+  await uploadVectorFile(file);
+  assert.equal(state.layers, original);
+});
+
+function mockImportDialog(t) {
   const saved = {body:document.body, option:globalThis.Option, fetch:globalThis.fetch};
   t.after(() => {
     document.body = saved.body;
     globalThis.Option = saved.option;
     globalThis.fetch = saved.fetch;
   });
-  let confirm = false;
+  let choice = null;
   globalThis.Option = class {constructor(name, index){ this.textContent = name; this.index = index; }};
   document.body = {append(dialog) {
     dialog.showModal = () => {
-      dialog.children[0].children[1].value = "1";
-      dialog.returnValue = confirm ? "ok" : "";
+      const field = dialog.children[0].children[1];
+      field.value = String(choice);
+      if (field.className === "layer-options") {
+        const selected = [choice].flat();
+        field.children.forEach((label, i) => { label.children[0].checked = selected.includes(i); });
+        field.onchange();
+      }
+      dialog.returnValue = choice !== null ? "ok" : "";
       dialog.onclose();
     };
   }};
-  const layers = ["one","two"];
-  globalThis.fetch = async (url, opts) => ({ok:true, json:async () =>
-    url.endsWith("/layers") ? {layers} : {choice:opts.headers["X-Vector-Layer"]}});
-  await uploadVectorFile(file);
-  assert.equal(state.vector, original);
-  confirm = true;
-  assert.equal((await importFiles([file])).choice, "1");
-  layers.pop();
-  assert.equal((await importFiles([file])).choice, "0");
-  globalThis.fetch = async () => ({ok:false, json:async () => ({error:"Inválido"})});
-  await uploadVectorFile(file);
-  assert.equal(state.vector, original);
+  return value => { choice = value; };
+}
+
+async function testOpenFiles(...names) {
+  const target = {files:names.map(name => new File(["data"], name)), value:"selected"};
+  await $("project-file").onchange({target});
+  assert.equal(target.value, "");
+}
+
+test("testUniversalOpen", async t => {
+  t.mock.timers.enable({apis:["setTimeout","setInterval"]});
+  const choose = mockImportDialog(t);
+  const {initProjects} = await import("../web/projects.js");
+  initProjects();
+  const calls = [];
+  globalThis.fetch = async url => {
+    calls.push(url);
+    return {ok:true, json:async () => ({layers:["area"], name:"area", path:url, counts:{point:1}})};
+  };
+  assert.match(html, /id="project-file"[^>]*multiple/);
+  const formats = $("project-file").accept.split(",");
+  for (const ext of ["zip","geojson","json","kml","kmz","gpkg","jpg","jpeg","webp"]) {
+    assert.ok(formats.includes("." + ext));
+    await testOpenFiles("area." + ext.toUpperCase());
+    const kind = ["jpg","jpeg","webp"].includes(ext) ? "overlay" : "vector";
+    assert.equal(calls.at(-1), "/api/" + kind + "/upload");
+  }
+  await testOpenFiles("area.dbf","area.shx","area.SHP","area.prj","area.cpg");
+  assert.equal(state.layers[0].source, "area.SHP");
+  for (const ext of ["tif","tiff","png"]) {
+    assert.ok(formats.includes("." + ext));
+    for (const choice of [0,1]) {
+      choose(choice);
+      await testOpenFiles("map." + ext);
+      assert.equal(calls.at(-1), choice ? "/api/overlay/upload" : "/api/dem/upload");
+    }
+  }
+  choose(null);
+  calls.length = 0;
+  await testOpenFiles();
+  await testOpenFiles("map.PNG");
+  await testOpenFiles("map.exe");
+  assert.match($("toast").textContent, /não suportado/);
+  await testOpenFiles("area.shp");
+  await testOpenFiles("map.jpg", "scene.toporender");
+  assert.deepEqual(calls, []);
+});
+
+function layerControl(key, index = 0) {
+  const queue = [$("layer-list").children[index]];
+  while (queue.length) {
+    const node = queue.shift();
+    if (node.dataset?.control === key) return node;
+    queue.push(...(node.children || []));
+  }
+  throw Error("Controle ausente " + key);
+}
+
+function changeLayer(key, value, index = 0) {
+  const input = layerControl(key, index);
+  input[typeof value === "boolean" ? "checked" : "value"] = value;
+  input.onchange();
+}
+
+test("testLayerEditingAndOrdering", async t => {
+  t.mock.timers.enable({apis:["setTimeout","setInterval"]});
+  const choose = mockImportDialog(t);
+  state.layers = [];
+  choose([0, 2]);
+  globalThis.fetch = async (url, opts) => {
+    if (url.endsWith("/layers")) return reply({layers:["ea", "ua", "uc"]});
+    const index = opts.headers["X-Vector-Layer"];
+    return reply({path:index, counts:index === "0" ? {point:1} : {polygon:1}});
+  };
+  await testOpenFiles("area.gpkg");
+  assert.deepEqual(state.layers.map(l => l.name), ["ea","uc"]);
+  layerControl("edit").click();
+  changeLayer("name", "  Ponto  ");
+  changeLayer("radius", "9");
+  changeLayer("opacity", "40");
+  changeLayer("color", "#123456");
+  changeLayer("width", "5", 1);
+  layerControl("down").click();
+  let [polygon, point] = buildSpec(384, "fast").layers;
+  assert.equal(polygon.width, 5);
+  assert.deepEqual([point.name, point.color, point.radius, point.opacity], ["Ponto","#123456",9,40]);
+  layerControl("up", 1).click();
+  assert.equal(state.layers[0].name, "Ponto");
+  globalThis.fetch = async () => reply({path:"mixed",counts:{point:14,polygon:1}});
+  await testOpenFiles("mixed.kml");
+  assert.deepEqual(state.layers.slice(0,2).map(l => [l.kind,l.count]), [["point",14],["polygon",1]]);
+  changeLayer("visible", false);
+  assert.equal(state.layers[1].visible, true);
+  assert.equal(state.layers.length, 4);
+  changeLayer("name", " ");
+  assert.ok(state.layers[0].name.trim());
+  state.layers = Array(64).fill(point);
+  await testOpenFiles("full.kml");
+  assert.equal(state.layers.length, 64);
+  assert.match($("toast").textContent, /64/);
+  state.layers = [];
+});
+
+test("testEmptyGpkgAndLegacyPoints", async t => {
+  t.mock.timers.enable({apis:["setTimeout","setInterval"]});
+  const {syncVectorControls} = await import("../web/layers.js");
+  const choose = mockImportDialog(t);
+  state.layers = [];
+  state.vector = {path:"old.geojson", counts:{point:2,polygon:0}, enabled:true, clip:true};
+  syncVectorControls();
+  assert.equal(state.layers[0].kind, "point");
+  assert.equal(state.layers[0].clip, false);
+  globalThis.fetch = async () => reply({layers:["ua"], empty:[0]});
+  await testOpenFiles("empty.gpkg");
+  assert.match($("toast").textContent, /vazias/);
+  assert.equal(state.layers.length, 1);
+  choose([0,1]);
+  globalThis.fetch = async url => url.endsWith("/layers")
+    ? reply({layers:["ua","ea"], empty:[0]}) : reply({path:"ea",counts:{point:1}});
+  await testOpenFiles("points.gpkg");
+  assert.deepEqual(state.layers.map(item => item.path), ["ea","old.geojson"]);
+  state.layers = [];
+});
+
+test("testLayerStyleKeepsEditorAndHistory", async t => {
+  t.mock.timers.enable({apis:["setTimeout","setInterval"]});
+  const {initHistory,undo,redo} = await import("../web/history.js");
+  const {syncVectorControls} = await import("../web/layers.js");
+  state.layers = [];
+  initHistory(syncVectorControls, () => {}, () => {});
+  await testOpenFiles("test.geojson");
+  layerControl("edit").click();
+  const color = layerControl("color");
+  changeLayer("name", "Área de estudo");
+  assert.equal(layerControl("color"), color);
+  changeLayer("width", "99");
+  assert.equal(state.layers[0].width, 16);
+  changeLayer("opacity", "");
+  assert.equal(state.layers[0].opacity, 100);
+  undo();
+  assert.equal(state.layers.length, 0);
+  redo();
+  assert.equal(state.layers[0].name, "Área de estudo");
+  state.layers = [];
 });

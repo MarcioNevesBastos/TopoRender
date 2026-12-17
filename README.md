@@ -108,16 +108,31 @@ memória disponível. Para 8K, use o perfil avançado em uma máquina com RAM su
 | Vetores | GeoJSON com sistema de referência de coordenadas (CRS) declarado em `crs.properties.name` | `.geojson`, `.json` |
 | Vetores | Shapefile com componentes selecionados juntos ou compactados | `.shp` + `.shx` + `.dbf` ou `.zip` |
 | Vetores | KML ou KMZ com um único documento KML | `.kml`, `.kmz` |
-| Vetores | Uma camada vetorial de um GeoPackage | `.gpkg` |
-| Projeto | Cena do TopoRender, versão 1 ou 2 | `.toporender` |
+| Vetores | Uma ou mais camadas vetoriais de um GeoPackage | `.gpkg` |
+| Projeto | Cena do TopoRender, versões 1, 2 ou 3 | `.toporender` |
 
 - **Imagens** têm limite de 512 MiB e 64 milhões de pixels por arquivo.
   Na API, use o caminho retornado por `/api/upload` para o DEM ou a sobreposição.
 
+Use **Abrir** para carregar um projeto ou importar os arquivos da tabela.
+Para TIFF, GeoTIFF ou PNG, escolha entre terreno e sobreposição. A seleção
+de vários arquivos serve apenas para os componentes de um mesmo Shapefile.
+
 #### Como importar vetores
 
-Em **Limites vetoriais → Importar vetor**, escolha um arquivo ou um conjunto
-de componentes de Shapefile. A camada atual só muda após uma importação válida.
+Use **Abrir** ou **Camadas → Importar vetor**. Cada importação adiciona
+camadas no topo da lista. Quando um arquivo combina pontos e polígonos,
+o Studio separa os dois tipos para que você possa editá-los independentemente.
+
+- A caixa ao lado do nome mostra ou oculta uma camada. Clique no nome
+  para editar cor, opacidade e raio dos pontos ou espessura dos contornos.
+- Use as setas para mudar a ordem. A primeira camada aparece sobre as outras.
+  **Remover** retira a camada da cena e preserva o arquivo original.
+- Marque **Recortar terreno** em uma camada de polígonos. Só uma camada
+  recorta o terreno por vez. Ocultar seu contorno mantém o recorte ativo.
+- Para visualizar os vetores, use um DEM georreferenciado que cubra a área.
+  Cada projeto aceita até 64 camadas vetoriais. A prévia e as exportações
+  usam a mesma ordem, visibilidade e aparência.
 
 - **Shapefile** — Selecione juntos `area.shp`, `area.shx` e `area.dbf` ou
   coloque esses arquivos na raiz de um ZIP. Inclua `area.prj` para coordenadas
@@ -128,8 +143,8 @@ de componentes de Shapefile. A camada atual só muda após uma importação vál
   longitude e latitude e ignora altitude, estilos e imagens auxiliares.
   Links de rede e DTD são rejeitados. O XML tem limite de 16 MiB, 250.000
   elementos e 64 níveis de profundidade. O KMZ aceita até 256 entradas.
-- **GeoPackage** — Se houver mais de uma camada vetorial, escolha uma na
-  janela de importação. O Studio aceita até 256 camadas vetoriais em tabelas
+- **GeoPackage** — Na janela de importação, marque as camadas desejadas.
+  Camadas vazias aparecem desabilitadas. O Studio aceita até 256 camadas vetoriais em tabelas
   comuns com CRS definido. Camadas raster, vistas SQL e geometrias estendidas
   ficam fora do suporte. Atributos binários são ignorados.
 
@@ -147,7 +162,7 @@ GeoPackage têm limite de 2 milhões de coordenadas por importação.
 | --- | --- | --- |
 | PNG de 8 ou 16 bits | `.png` | Para qualquer cena, inclusive sem referência espacial. |
 | GeoTIFF | `.tif` | Para preservar o georreferenciamento e a máscara de dados ausentes (NoData). Exige DEM com CRS e transformação espacial válidos. |
-| Projeto TopoRender | `.toporender` | Para retomar a edição. A versão 2 inclui os vetores importados na cena. |
+| Projeto TopoRender | `.toporender` | Para retomar a edição. A versão 3 preserva as camadas, os estilos e o recorte. Projetos sem camadas continuam na versão 2. |
 
 Na [linha de comando](#2-renderizar-via-cli), `render` lê uma cena em JSON
 (`.json`) com caminhos locais e grava PNG. Use a extensão `.png` na saída.
