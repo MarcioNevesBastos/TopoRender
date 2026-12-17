@@ -31,22 +31,22 @@ export async function importFiles(files) {
   const {file, headers} = prepareVectorFiles(files);
   if (/\.gpkg$/i.test(file.name)) {
     const {layers} = await uploadRawFile(file, "/api/vector/layers");
-    const index = layers.length === 1 ? 0 : await chooseLayer(layers);
+    const index = layers.length === 1 ? 0 : await chooseOption("Camada do GeoPackage", layers);
     if (index === null) return null;
     headers["X-Vector-Layer"] = String(index);
   }
   return uploadRawFile(file, "/api/vector/upload", headers);
 }
 
-function chooseLayer(layers) {
+export function chooseOption(label, options) {
   const dialog = document.createElement("dialog");
   dialog.className = "vector-layer";
-  dialog.setAttribute("aria-label", "Camada do GeoPackage");
+  dialog.setAttribute("aria-label", label);
   const form = document.createElement("form");
   form.method = "dialog";
   const select = document.createElement("select");
-  select.setAttribute("aria-label", "Camada vetorial");
-  layers.forEach((name, index) => select.append(new Option(name, index)));
+  select.setAttribute("aria-label", label);
+  options.forEach((name, index) => select.append(new Option(name, index)));
   const ok = document.createElement("button");
   ok.textContent = "Importar";
   ok.className = "btn btn-primary";
@@ -54,7 +54,7 @@ function chooseLayer(layers) {
   const cancel = document.createElement("button");
   cancel.className = "btn btn-secondary";
   cancel.textContent = "Cancelar";
-  form.append("Camada do GeoPackage ", select, ok, cancel);
+  form.append(label, select, ok, cancel);
   dialog.append(form);
   document.body.append(dialog);
   return new Promise(resolve => {

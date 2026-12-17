@@ -114,6 +114,10 @@ memória disponível. Para 8K, use o perfil avançado em uma máquina com RAM su
 - **Imagens** têm limite de 512 MiB e 64 milhões de pixels por arquivo.
   Na API, use o caminho retornado por `/api/upload` para o DEM ou a sobreposição.
 
+Use **Abrir** para carregar um projeto ou importar os arquivos da tabela.
+Para TIFF, GeoTIFF ou PNG, escolha entre terreno e sobreposição. A seleção
+de vários arquivos serve apenas para os componentes de um mesmo Shapefile.
+
 #### Como importar vetores
 
 Em **Limites vetoriais → Importar vetor**, escolha um arquivo ou um conjunto

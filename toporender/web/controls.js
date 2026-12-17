@@ -51,7 +51,7 @@ async function uploadDemFile(file) {
   }
 }
 
-async function uploadOverlayFile(file) {
+export async function uploadOverlayFile(file) {
   try {
     validateImportFile(file, OVERLAY_FORMATS, "sobreposição");
     showToast(`Carregando mapa ${file.name}…`);

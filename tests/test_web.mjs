@@ -31,6 +31,8 @@ function element() {
 const html = readFileSync("web/index.html", "utf8");
 const ids = new Map([...html.matchAll(/ id="([^"]+)"/g)].map(m => [m[1], element()]));
 for (const match of html.matchAll(/<[^>]*\sid="([^"]+)"[^>]*>/g)) {
+  const accept = match[0].match(/\saccept="([^"]*)"/);
+  if (accept) ids.get(match[1]).accept = accept[1];
   const value = match[0].match(/\svalue="([^"]*)"/);
   if (value) ids.get(match[1]).value = value[1];
 }
@@ -686,31 +688,81 @@ test("testGpkgLayerCancelAndSelection", async t => {
   const {uploadVectorFile} = await import("../web/controls.js");
   const file = new File(["sample"], "area.GPKG");
   const original = state.vector;
-  const saved = {body:document.body, option:globalThis.Option, fetch:globalThis.fetch};
-  t.after(() => {
-    document.body = saved.body;
-    globalThis.Option = saved.option;
-    globalThis.fetch = saved.fetch;
-  });
-  let confirm = false;
-  globalThis.Option = class {constructor(name, index){ this.textContent = name; this.index = index; }};
-  document.body = {append(dialog) {
-    dialog.showModal = () => {
-      dialog.children[0].children[1].value = "1";
-      dialog.returnValue = confirm ? "ok" : "";
-      dialog.onclose();
-    };
-  }};
+  const choose = mockImportDialog(t);
   const layers = ["one","two"];
   globalThis.fetch = async (url, opts) => ({ok:true, json:async () =>
     url.endsWith("/layers") ? {layers} : {choice:opts.headers["X-Vector-Layer"]}});
   await uploadVectorFile(file);
   assert.equal(state.vector, original);
-  confirm = true;
+  choose(1);
   assert.equal((await importFiles([file])).choice, "1");
   layers.pop();
   assert.equal((await importFiles([file])).choice, "0");
   globalThis.fetch = async () => ({ok:false, json:async () => ({error:"Inválido"})});
   await uploadVectorFile(file);
   assert.equal(state.vector, original);
+});
+
+function mockImportDialog(t) {
+  const saved = {body:document.body, option:globalThis.Option, fetch:globalThis.fetch};
+  t.after(() => {
+    document.body = saved.body;
+    globalThis.Option = saved.option;
+    globalThis.fetch = saved.fetch;
+  });
+  let choice = null;
+  globalThis.Option = class {constructor(name, index){ this.textContent = name; this.index = index; }};
+  document.body = {append(dialog) {
+    dialog.showModal = () => {
+      dialog.children[0].children[1].value = String(choice);
+      dialog.returnValue = choice !== null ? "ok" : "";
+      dialog.onclose();
+    };
+  }};
+  return value => { choice = value; };
+}
+
+async function testOpenFiles(...names) {
+  const target = {files:names.map(name => new File(["data"], name)), value:"selected"};
+  await $("project-file").onchange({target});
+  assert.equal(target.value, "");
+}
+
+test("testUniversalOpen", async t => {
+  t.mock.timers.enable({apis:["setTimeout","setInterval"]});
+  const choose = mockImportDialog(t);
+  const {initProjects} = await import("../web/projects.js");
+  initProjects();
+  const calls = [];
+  globalThis.fetch = async url => {
+    calls.push(url);
+    return {ok:true, json:async () => ({layers:["area"], name:"area", path:url})};
+  };
+  assert.match(html, /id="project-file"[^>]*multiple/);
+  const formats = $("project-file").accept.split(",");
+  for (const ext of ["zip","geojson","json","kml","kmz","gpkg","jpg","jpeg","webp"]) {
+    assert.ok(formats.includes("." + ext));
+    await testOpenFiles("area." + ext.toUpperCase());
+    const kind = ["jpg","jpeg","webp"].includes(ext) ? "overlay" : "vector";
+    assert.equal(calls.at(-1), "/api/" + kind + "/upload");
+  }
+  await testOpenFiles("area.dbf","area.shx","area.SHP","area.prj","area.cpg");
+  assert.equal(state.vector.name, "area.SHP");
+  for (const ext of ["tif","tiff","png"]) {
+    assert.ok(formats.includes("." + ext));
+    for (const choice of [0,1]) {
+      choose(choice);
+      await testOpenFiles("map." + ext);
+      assert.equal(calls.at(-1), choice ? "/api/overlay/upload" : "/api/dem/upload");
+    }
+  }
+  choose(null);
+  calls.length = 0;
+  await testOpenFiles();
+  await testOpenFiles("map.PNG");
+  await testOpenFiles("map.exe");
+  assert.match($("toast").textContent, /não suportado/);
+  await testOpenFiles("area.shp");
+  await testOpenFiles("map.jpg", "scene.toporender");
+  assert.deepEqual(calls, []);
 });

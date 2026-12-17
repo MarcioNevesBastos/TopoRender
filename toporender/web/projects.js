@@ -3,7 +3,8 @@ import { schedulePreview, setPendingFrame } from "./preview.js";
 import { resetHistory } from "./history.js";
 import { syncSceneUI } from "./scene.js";
 import { refreshPaletteEditor } from "./settings.js";
-import { uploadVectorFile } from "./controls.js";
+import { chooseOption } from "./vector-files.js";
+import { uploadVectorFile, uploadDemFile, uploadOverlayFile } from "./controls.js";
 
 const RECOVERY_KEY = "toporender.recovery.v1";
 const MAX_RECENTS = 12;
@@ -131,12 +132,27 @@ async function readProject(file) {
   return data;
 }
 
-async function openFile(file) {
+async function importImage(file, suffix) {
+  const dem = $("dem-file-input").accept.split(",").includes(suffix);
+  const overlay = $("overlay-file-input").accept.split(",").includes(suffix);
+  if (!dem && !overlay) throw new Error("Formato de arquivo não suportado.");
+  if (dem && overlay) {
+    const choice = await chooseOption("Usar imagem como", ["Terreno (DEM)", "Sobreposição"]);
+    if (choice === null) return;
+    if (choice === 1) return uploadOverlayFile(file);
+  }
+  return dem ? uploadDemFile(file) : uploadOverlayFile(file);
+}
+
+async function openFiles(files) {
+  if (!files.length) return;
+  const [file] = files;
   try {
-    if (file.name.toLowerCase().endsWith(".zip")) {
-      await uploadVectorFile(file);
-      return;
+    const suffix = file.name.toLowerCase().slice(file.name.lastIndexOf("."));
+    if (files.length > 1 || $("vector-file-input").accept.split(",").includes(suffix)) {
+      return uploadVectorFile(file, files);
     }
+    if (suffix !== ".toporender") return await importImage(file, suffix);
     const project = await readProject(file);
     setScene(project.spec, {...project.ui, name: project.name});
     if (project.thumbnail) $("stage-img").src = "data:image/jpeg;base64," + hexToBase64(project.thumbnail);
@@ -154,7 +170,7 @@ async function openRecent(id) {
     const response = await fetch("/api/projects/" + id);
     if (!response.ok) throw new Error("Projeto recente indisponível");
     const file = new File([await response.blob()], "recente.toporender");
-    await openFile(file);
+    await openFiles([file]);
   } catch (error) {
     showToast(error.message, true);
   }
@@ -171,10 +187,14 @@ function persistRecovery() {
 }
 
 export function initProjects() {
+  $("project-file").accept = [".toporender", $("vector-file-input").accept,
+    $("overlay-file-input").accept, $("dem-file-input").accept]
+    .flatMap(value => value.split(",")).filter((ext, i, all) => all.indexOf(ext) === i).join(",");
   $("project-open").onclick = () => $("project-file").click();
   $("project-file").onchange = (event) => {
-    if (event.target.files[0]) openFile(event.target.files[0]);
+    const files = Array.from(event.target.files);
     event.target.value = "";
+    return openFiles(files);
   };
   $("project-save").onclick = saveProject;
   $("recent-toggle").onclick = refreshRecent;
