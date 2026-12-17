@@ -891,3 +891,16 @@ input[type=range] { accent-color:var(--accent) }
   .sidebar .glyph,.sidebar .tabs .glyph { height:16px }
   .sidebar button:not(.btn),.sidebar summary,.sidebar .tabs button { min-height:21px }
 }
+
+.vector-layer {
+  margin: auto;
+  padding: 18px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  color: var(--text);
+  background: var(--panel);
+  width: min(360px, 92vw);
+}
+.vector-layer::backdrop { background: rgb(0 0 0 / 55%); }
+.vector-layer select { display: block; width: 100%; margin: 10px 0 16px; }
+.vector-layer button + button { margin-left: 8px; }

@@ -237,10 +237,10 @@
           <details class="group" id="vector-layer">
             <summary>Limites vetoriais</summary>
             <div class="btn-row">
-              <button type="button" class="btn btn-secondary" id="vector-upload-btn">Importar GeoJSON / ZIP</button>
+              <button type="button" class="btn btn-secondary" id="vector-upload-btn">Importar vetor</button>
               <button type="button" class="btn btn-ghost" id="vector-clear-btn" hidden>Remover</button>
             </div>
-            <input type="file" id="vector-file-input" accept=".geojson,.json,.zip" hidden>
+            <input type="file" id="vector-file-input" multiple accept=".geojson,.json,.zip,.shp,.shx,.dbf,.prj,.cpg,.kml,.kmz,.gpkg" hidden>
             <div class="status-note" id="vector-status" role="status">Nenhum limite carregado</div>
             <label class="check"><input type="checkbox" id="vector-enabled" disabled>
               <span>Exibir contornos</span>
@@ -248,7 +248,7 @@
             <label class="check"><input type="checkbox" id="vector-clip" disabled>
               <span>Recortar terreno pelo polígono</span>
             </label>
-            <p class="hint">GeoJSON com CRS declarado ou Shapefile ZIP com .shp, .shx e .dbf. O .prj é opcional para coordenadas geográficas. São aceitos pontos e polígonos. Os dados ficam no armazenamento local do Studio.</p>
+            <p class="hint">GeoJSON com CRS, KML, KMZ, GeoPackage ou Shapefile. Para Shapefile, envie o ZIP ou selecione juntos .shp, .shx e .dbf. O .prj é opcional para coordenadas geográficas. São aceitos pontos e polígonos. Os dados ficam no armazenamento local do Studio.</p>
           </details>
           <details class="group" id="cartography-controls">
             <summary>Elementos cartográficos</summary>

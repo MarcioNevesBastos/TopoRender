@@ -97,9 +97,60 @@ memória disponível. Para 8K, use o perfil avançado em uma máquina com RAM su
   o trabalho na próxima troca de etapa. A estimativa de tempo é aproximada.
 - Em **Armazenamento**, consulte o espaço ocupado e limpe apenas os tiles.
   Uploads, exportações e o cache do Numba permanecem no volume.
-- O Studio aceita imagens de até 512 MiB e 64 milhões de pixels. Para DEM e
-  sobreposição na API, use o caminho devolvido por `/api/upload`. A CLI local
-  continua aceitando caminhos do computador.
+### Arquivos suportados
+
+#### Importação no Studio
+
+| Uso | Formato | Extensões |
+| --- | --- | --- |
+| Terreno (modelo digital de elevação ou DEM) | GeoTIFF, TIFF ou PNG com valores de elevação | `.tif`, `.tiff`, `.png` |
+| Imagem de sobreposição | PNG, JPEG, WebP, TIFF ou GeoTIFF | `.png`, `.jpg`, `.jpeg`, `.webp`, `.tif`, `.tiff` |
+| Vetores | GeoJSON com sistema de referência de coordenadas (CRS) declarado em `crs.properties.name` | `.geojson`, `.json` |
+| Vetores | Shapefile com componentes selecionados juntos ou compactados | `.shp` + `.shx` + `.dbf` ou `.zip` |
+| Vetores | KML ou KMZ com um único documento KML | `.kml`, `.kmz` |
+| Vetores | Uma camada vetorial de um GeoPackage | `.gpkg` |
+| Projeto | Cena do TopoRender, versão 1 ou 2 | `.toporender` |
+
+- **Imagens** têm limite de 512 MiB e 64 milhões de pixels por arquivo.
+  Na API, use o caminho retornado por `/api/upload` para o DEM ou a sobreposição.
+
+#### Como importar vetores
+
+Em **Limites vetoriais → Importar vetor**, escolha um arquivo ou um conjunto
+de componentes de Shapefile. A camada atual só muda após uma importação válida.
+
+- **Shapefile** — Selecione juntos `area.shp`, `area.shx` e `area.dbf` ou
+  coloque esses arquivos na raiz de um ZIP. Inclua `area.prj` para coordenadas
+  projetadas. Sem ele, o Studio assume WGS 84 se os limites forem geográficos.
+  O arquivo `area.cpg` é opcional. Um `.shp` sozinho é insuficiente.
+- **KML e KMZ** — Use pontos e polígonos em WGS 84. Uma `MultiGeometry`
+  pode reunir vários pontos ou vários polígonos do mesmo tipo. O Studio lê
+  longitude e latitude e ignora altitude, estilos e imagens auxiliares.
+  Links de rede e DTD são rejeitados. O XML tem limite de 16 MiB, 250.000
+  elementos e 64 níveis de profundidade. O KMZ aceita até 256 entradas.
+- **GeoPackage** — Se houver mais de uma camada vetorial, escolha uma na
+  janela de importação. O Studio aceita até 256 camadas vetoriais em tabelas
+  comuns com CRS definido. Camadas raster, vistas SQL e geometrias estendidas
+  ficam fora do suporte. Atributos binários são ignorados.
+
+O Studio aceita pontos, multipontos, polígonos e multipolígonos válidos.
+Linhas não são aceitas. Os vetores são reprojetados para WGS 84 e podem ser
+usados para exibir contornos ou recortar o terreno com polígonos.
+
+Cada envio aceita até 50.000 feições e 100 MiB. O limite de 100 MiB também
+vale para o conteúdo descompactado e para o GeoJSON gerado. KML, KMZ e
+GeoPackage têm limite de 2 milhões de coordenadas por importação.
+
+#### Exportação e salvamento no Studio
+
+| Saída | Extensão | Quando usar |
+| --- | --- | --- |
+| PNG de 8 ou 16 bits | `.png` | Para qualquer cena, inclusive sem referência espacial. |
+| GeoTIFF | `.tif` | Para preservar o georreferenciamento e a máscara de dados ausentes (NoData). Exige DEM com CRS e transformação espacial válidos. |
+| Projeto TopoRender | `.toporender` | Para retomar a edição. A versão 2 inclui os vetores importados na cena. |
+
+Na [linha de comando](#2-renderizar-via-cli), `render` lê uma cena em JSON
+(`.json`) com caminhos locais e grava PNG. Use a extensão `.png` na saída.
 
 ### Projetos, recuperação e edição
 
@@ -135,16 +186,6 @@ memória disponível. Para 8K, use o perfil avançado em uma máquina com RAM su
   cache antes de baixar. Áreas acima de 1024 tiles são bloqueadas. Tiles já
   baixados ficam no volume Docker e podem ser reutilizados. Se a fonte estiver
   indisponível, a cena atual é preservada.
-- A exportação **GeoTIFF** fica disponível para terrenos com CRS e transformação
-  espacial válidos, normalmente provenientes de um DEM GeoTIFF. Ela preserva
-  georreferenciamento e máscara nodata. Imagens sem referência espacial podem
-  ser exportadas como PNG, mas não como GeoTIFF.
-- Importe limites em **GeoJSON com CRS declarado** ou **Shapefile compactado em
-  ZIP** com `.shp`, `.shx` e `.dbf` (`.prj` é opcional para coordenadas
-  geográficas; `.cpg` é opcional). São aceitos pontos, polígonos e
-  multipolígonos válidos; o Studio reprojeta as feições e permite
-  exibir seus contornos ou recortar o terreno. Projetos `.toporender` versão 2
-  carregam esses vetores junto com a cena; a versão 1 continua sendo aceita.
 - No Inspetor, configure curvas de nível em metros, escala gráfica, seta do
   norte verdadeiro, grade de coordenadas e rótulos. Esses elementos acompanham
   o terreno no preview PNG e na imagem RGB do GeoTIFF, sem alterar sua máscara.

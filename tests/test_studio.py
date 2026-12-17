@@ -594,3 +594,44 @@ def test_cli_paths(tmp_path, capsys):
     assert json.loads(capsys.readouterr().out)["output"] == str(target)
     assert main(["bench", "--size", "128"]) == 0
     assert "relight" in capsys.readouterr().out
+
+
+def test_gpkg_layer_selection(api, tmp_path):
+    import json
+    from pathlib import Path
+    import fiona
+    path = tmp_path / "layers.gpkg"
+    for layer in ["A", "B & espaços"]:
+        with fiona.open(path, "w", driver="GPKG", layer=layer, crs="EPSG:3857",
+                        schema={"geometry": "Point", "properties": {}}) as output:
+            output.write({"geometry": {"type": "Point", "coordinates": [1000, 0]}, "properties": {}})
+    body = path.read_bytes()
+    headers = {"X-Filename": path.name}
+    listing = requests.post(api + "vector/layers", data=body, headers=headers)
+    assert listing.json()["layers"] == ["A", "B & espaços"]
+    for index in [None, "-1", "2", "bad"]:
+        choice = {} if index is None else {"X-Vector-Layer": index}
+        assert requests.post(api + "vector/upload", data=body, headers=headers | choice).status_code == 400
+    result = requests.post(api + "vector/upload", data=body, headers=headers | {"X-Vector-Layer": "1"})
+    assert result.status_code == 200, result.text
+    geometry = json.loads(Path(result.json()["path"]).read_bytes())["features"][0]["geometry"]
+    assert geometry["coordinates"][0] == pytest.approx(0.00898315, abs=1e-7)
+
+
+def test_vector_module_and_parts(api):
+    import json
+    import shapefile
+    module = requests.get(api.replace("/api/", "/vector-files.js"))
+    assert module.status_code == 200 and "importFiles" in module.text
+    parts = {key: io.BytesIO() for key in ("shp", "shx", "dbf")}
+    with shapefile.Writer(**parts, shapeType=shapefile.POINT) as writer:
+        writer.field("name", "C")
+        writer.point(1, 2)
+        writer.record("A")
+    body = b"".join(part.getvalue() for part in parts.values())
+    sizes = {"." + key: len(file.getvalue()) for key, file in parts.items()}
+    headers = {"X-Filename": "area.shp", "X-Shape-Parts": json.dumps(sizes)}
+    result = requests.post(api + "vector/upload", data=body, headers=headers)
+    assert result.json()["feature_count"] == 1
+    headers["Sec-Fetch-Site"] = "cross-site"
+    assert requests.post(api + "vector/layers", data=body, headers=headers).status_code == 403

@@ -15,9 +15,8 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any, Dict
 
-from . import VERSION, dem, projects, storage, vectors
+from . import VERSION, dem, projects, storage, studio_inputs
 from .jobs import Job, Queue, Cancelled
-from .memory import check_budget
 
 from .config import APP_HOME, catalog_payload, parse_spec
 from .pipeline import RenderEngine
@@ -111,7 +110,7 @@ class _StudioHandler(BaseHTTPRequestHandler):
             "/styles.css": ("styles.css", "text/css; charset=utf-8"),
             "/app.js": ("app.js", "text/javascript; charset=utf-8"),
         }
-        for module in ("state", "api", "viewport", "controls", "preview", "history", "projects", "settings", "scene", "compare", "map", "altitude"):
+        for module in ("state", "api", "viewport", "controls", "preview", "history", "projects", "settings", "scene", "compare", "map", "altitude", "vector-files"):
             static_map[f"/{module}.js"] = (f"{module}.js", "text/javascript; charset=utf-8")
         if path in static_map:
             fname, ctype = static_map[path]
@@ -204,31 +203,30 @@ class _StudioHandler(BaseHTTPRequestHandler):
         except Exception:
             self._send_json({"error": "Falha ao processar solicitação"}, 500)
 
+    def _vector_upload(self, path):
+        raw = urllib.parse.unquote(self.headers.get("X-Filename", "vector.geojson"))
+        filename = _sanitize_name(raw)
+        result = studio_inputs.vector_input(self.rfile, filename, self.headers, path == "/api/vector/layers")
+        return self._send_json(result)
+
+    def _image_upload(self, path):
+        defaults = {"/api/dem/upload": ("file.tif", storage.DEM_FORMATS),
+                    "/api/overlay/upload": ("overlay.png", storage.OVERLAY_FORMATS)}
+        name, formats = defaults.get(path, ("file.tif", None))
+        raw = urllib.parse.unquote(self.headers.get("X-Filename", name))
+        length = int(self.headers.get("Content-Length", "0"))
+        return self._send_json(storage.upload(self.rfile, _sanitize_name(raw), length, formats))
+
     def _dispatch(self, path):
-        if path == "/api/vector/upload":
-            raw = urllib.parse.unquote(self.headers.get("X-Filename", "vector.geojson"))
-            filename = _sanitize_name(raw)
-            length = int(self.headers.get("Content-Length", "0"))
-            imported = vectors.import_vector(self.rfile, length, filename)
-            return self._send_json({"path": imported.path, "name": filename,
-                "bytes": length, "feature_count": imported.feature_count,
-                "source_crs": imported.source_crs})
-        if path == "/api/upload":
-            raw = urllib.parse.unquote(self.headers.get("X-Filename", "file.tif"))
-            length = int(self.headers.get("Content-Length", "0"))
-            return self._send_json(storage.upload(self.rfile, _sanitize_name(raw), length))
-        if path == "/api/dem/upload":
-            raw = urllib.parse.unquote(self.headers.get("X-Filename", "file.tif"))
-            length = int(self.headers.get("Content-Length", "0"))
-            return self._send_json(storage.upload(
-                self.rfile, _sanitize_name(raw), length, storage.DEM_FORMATS))
-        if path == "/api/overlay/upload":
-            raw = urllib.parse.unquote(self.headers.get("X-Filename", "overlay.png"))
-            length = int(self.headers.get("Content-Length", "0"))
-            return self._send_json(storage.upload(
-                self.rfile, _sanitize_name(raw), length, storage.OVERLAY_FORMATS))
+        if path in ("/api/vector/upload", "/api/vector/layers"):
+            return self._vector_upload(path)
+        if path in ("/api/upload", "/api/dem/upload", "/api/overlay/upload"):
+            return self._image_upload(path)
         if self._dispatch_project(path):
             return
+        return self._dispatch_render(path)
+
+    def _dispatch_render(self, path):
         if path == "/api/tiles/estimate":
             body = self._read_json()
             if set(body) != {"bbox", "long_side"}:
@@ -285,9 +283,7 @@ class _StudioHandler(BaseHTTPRequestHandler):
         output_format = body.pop("output_format", "png")
         if output_format not in ("png", "geotiff"):
             raise ValueError("Formato de saída inválido")
-        spec = parse_spec(body)
-        storage.validate_paths(spec)
-        check_budget(spec.render.long_side)
+        spec = studio_inputs.render_spec(body)
         key = self.headers.get("X-Job", secrets.token_hex())
         if not re.fullmatch("[a-zA-Z0-9_-]{1,64}", key):
             raise ValueError("Identificador inválido")
