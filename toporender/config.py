@@ -14,6 +14,7 @@ from typing import Any, Dict, List, Optional, Tuple
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from . import VERSION
+from .layers import Layer, parse_layers
 from .catalog import CUSTOM_PALETTE_ID, PALETTES, PALETTE_WATER, PLACES, PRESETS, catalog_payload
 
 APP_HOME = Path(os.environ.get("TOPORENDER_HOME") or (Path.home() / ".toporender"))
@@ -204,6 +205,14 @@ class RenderSpec:
     cartography: CartographyConfig = field(default_factory=CartographyConfig)
     solar: SolarConfig = field(default_factory=SolarConfig)
 
+    layers: List[Layer] = field(default_factory=list)
+
+    @property
+    def clip_path(self):
+        if self.vector.clip:
+            return self.vector.path
+        return next((layer.path for layer in self.layers if layer.clip), None)
+
     def to_dict(self) -> Dict[str, Any]:
         return asdict(self)
 
@@ -246,6 +255,7 @@ def parse_spec(raw: Optional[Dict[str, Any]] = None) -> RenderSpec:
         clouds=clouds,
         render=render,
         vector=vector,
+        layers=parse_layers(data.get('layers', []), vector.path),
         cartography=cartography,
         solar=solar,
     )

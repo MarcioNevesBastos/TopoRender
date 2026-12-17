@@ -46,6 +46,7 @@ const state = {
     overlay_saturation: 1.0, water_enabled: false, water_depth: 0.45,
     snow: 0.0, aerial_depth: 0.06, tonemap: "agx",
   },
+  layers: [],
   vector: { path: null, enabled: false, clip: false, name: "" },
   cartography: {
     contours_enabled: false, contour_interval_m: 50,
@@ -92,6 +93,7 @@ function buildSpec(longSide, quality, bitDepth = 8) {
     solar: { ...state.solar },
     style: { ...state.style },
     clouds: { ...state.clouds },
+    layers: structuredClone(state.layers),
     vector: { path: state.vector.path, enabled: state.vector.enabled, clip: state.vector.clip },
     cartography: { ...state.cartography },
     render: { long_side: longSide, quality, bit_depth: bitDepth },

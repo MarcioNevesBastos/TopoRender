@@ -29,24 +29,52 @@ export function prepareVectorFiles(files) {
 
 export async function importFiles(files) {
   const {file, headers} = prepareVectorFiles(files);
-  if (/\.gpkg$/i.test(file.name)) {
-    const {layers} = await uploadRawFile(file, "/api/vector/layers");
-    const index = layers.length === 1 ? 0 : await chooseOption("Camada do GeoPackage", layers);
-    if (index === null) return null;
-    headers["X-Vector-Layer"] = String(index);
+  if (!/\.gpkg$/i.test(file.name)) return [await uploadRawFile(file, "/api/vector/upload", headers)];
+  const {layers, empty = []} = await uploadRawFile(file, "/api/vector/layers");
+  if (empty.length === layers.length) throw new Error("Todas as camadas estão vazias.");
+  const indices = layers.length === 1 ? [0] : await chooseLayers(layers, empty);
+  if (!indices) return null;
+  if (indices.length > 64) throw new Error("Selecione até 64 camadas.");
+  const results = [];
+  for (const index of indices) {
+    const data = await uploadRawFile(file, "/api/vector/upload", {"X-Vector-Layer":String(index)});
+    results.push({...data, table:layers[index]});
   }
-  return uploadRawFile(file, "/api/vector/upload", headers);
+  return results;
 }
 
 export function chooseOption(label, options) {
+  const select = document.createElement("select");
+  select.setAttribute("aria-label", label);
+  options.forEach((name, index) => select.append(new Option(name, index)));
+  return promptSelection(label, select, () => Number(select.value));
+}
+
+function chooseLayers(options, empty) {
+  const first = options.findIndex((_, i) => !empty.includes(i));
+  const list = document.createElement("div");
+  list.className = "layer-options";
+  const inputs = options.map((name, index) => {
+    const label = document.createElement("label");
+    label.className = "check";
+    const input = document.createElement("input");
+    input.type = "checkbox";
+    input.disabled = empty.includes(index);
+    input.checked = index === first;
+    label.append(input, input.disabled ? name + " (vazia)" : name);
+    list.append(label);
+    return input;
+  });
+  return promptSelection("Camadas do GeoPackage", list,
+    () => inputs.flatMap((input, index) => input.checked && !input.disabled ? [index] : []));
+}
+
+function promptSelection(label, field, read) {
   const dialog = document.createElement("dialog");
   dialog.className = "vector-layer";
   dialog.setAttribute("aria-label", label);
   const form = document.createElement("form");
   form.method = "dialog";
-  const select = document.createElement("select");
-  select.setAttribute("aria-label", label);
-  options.forEach((name, index) => select.append(new Option(name, index)));
   const ok = document.createElement("button");
   ok.textContent = "Importar";
   ok.className = "btn btn-primary";
@@ -54,13 +82,14 @@ export function chooseOption(label, options) {
   const cancel = document.createElement("button");
   cancel.className = "btn btn-secondary";
   cancel.textContent = "Cancelar";
-  form.append(label, select, ok, cancel);
+  if (field.className === "layer-options") field.onchange = () => { ok.disabled = !read().length; };
+  form.append(label, field, ok, cancel);
   dialog.append(form);
   document.body.append(dialog);
   return new Promise(resolve => {
     dialog.onclose = () => {
       dialog.remove();
-      resolve(dialog.returnValue === "ok" ? Number(select.value) : null);
+      resolve(dialog.returnValue === "ok" ? read() : null);
     };
     dialog.showModal();
   });

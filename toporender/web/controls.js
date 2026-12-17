@@ -1,4 +1,4 @@
-import { importFiles } from "./vector-files.js";
+import { bindVectors, syncVectorControls, uploadVectorFile } from "./layers.js";
 import { $, state, showToast } from "./state.js";
 import { uploadRawFile } from "./api.js";
 import { schedulePreview, runHighResDownload } from "./preview.js";
@@ -60,21 +60,6 @@ export async function uploadOverlayFile(file) {
     $("overlay-status").textContent = `Mapa aplicado: ${info.name}`;
     $("overlay-controls").hidden = false;
     $("overlay-clear-btn").hidden = false;
-    schedulePreview(10);
-  } catch (err) {
-    showToast(err.message, true);
-  }
-}
-
-async function uploadVectorFile(file, files = [file]) {
-  try {
-    const name = files.find(item => /\.shp$/i.test(item.name))?.name || file.name;
-    showToast(`Importando ${name}…`);
-    const info = await importFiles(files);
-    if (!info) return;
-    state.vector = {path: info.path, enabled: true, clip: false, name,
-      feature_count: info.feature_count, source_crs: info.source_crs};
-    syncVectorControls();
     schedulePreview(10);
   } catch (err) {
     showToast(err.message, true);
@@ -162,19 +147,6 @@ function syncCartography() {
     control.value = state.cartography[key];
     if (control.type === "checkbox") control.checked = state.cartography[key];
   }
-}
-
-function syncVectorControls() {
-  const loaded = Boolean(state.vector.path);
-  $("vector-enabled").checked = state.vector.enabled;
-  $("vector-clip").checked = state.vector.clip;
-  $("vector-enabled").disabled = !loaded;
-  $("vector-clip").disabled = !loaded;
-  $("vector-clear-btn").hidden = !loaded;
-  const details = [state.vector.name || state.vector.path?.split(/[\\/]/).pop()];
-  if (state.vector.feature_count) details.push(`${state.vector.feature_count} feições`);
-  if (state.vector.source_crs) details.push(state.vector.source_crs);
-  $("vector-status").textContent = loaded ? details.join(" · ") : "Nenhum limite carregado";
 }
 
 function syncTerrain() {
@@ -381,7 +353,6 @@ function bindSources() {
 
   $("preview-res").onchange = (e) => { state.previewRes = Number(e.target.value); schedulePreview(10); };
   $("download-btn").onclick = runHighResDownload;
-  bindVectors();
 
   // Source buttons
   $("src-demo").onclick = () => {
@@ -421,28 +392,6 @@ function bindSources() {
     schedulePreview(10);
   };
   initTerrariumMap();
-}
-
-function bindVectors() {
-  $("vector-upload-btn").onclick = () => $("vector-file-input").click();
-  $("vector-file-input").onchange = (event) => {
-    const file = event.target.files?.[0];
-    if (file) uploadVectorFile(file, Array.from(event.target.files));
-    event.target.value = "";
-  };
-  $("vector-enabled").onchange = (event) => {
-    state.vector.enabled = event.target.checked;
-    schedulePreview(20);
-  };
-  $("vector-clip").onchange = (event) => {
-    state.vector.clip = event.target.checked;
-    schedulePreview(20);
-  };
-  $("vector-clear-btn").onclick = () => {
-    state.vector = {path: null, enabled: false, clip: false, name: ""};
-    syncVectorControls();
-    schedulePreview(20);
-  };
 }
 
 function bindTerrain() {

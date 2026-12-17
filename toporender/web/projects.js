@@ -14,24 +14,28 @@ let saveRecovery = () => {};
 function uiSettings() {
   return {previewRes: state.previewRes, exportRes: Number($("export-res").value),
     exportBits: Number($("export-bits").value), name: $("project-name").value,
-    zoom: state.zoom, panX: state.panX, panY: state.panY};
+    frameWidth:state.imgW, zoom: state.zoom, panX: state.panX, panY: state.panY};
 }
 
 function sceneSpec() {
   return buildSpec(state.previewRes, "fast", 8);
 }
 
+function restoreFrame({zoom, panX, panY, frameWidth}) {
+  if (zoom) Object.assign(state, {zoom, panX, panY});
+  setPendingFrame(zoom ? {zoom, panX, panY, frameWidth} : null);
+}
+
 function setScene(spec, ui = {}) {
-  const savedCatalog = state.catalog;
+  const {layers = []} = spec;
+  state.layers = structuredClone(layers);
+  state.vector = {path:null, enabled:false, clip:false};
   for (const key of ["preset", "dem", "terrain", "floor", "light", "solar", "style", "clouds", "vector", "cartography"])
     if (spec[key]) state[key] = structuredClone(spec[key]);
   state.solarPosition = null;
   state.dem.elevation_range_m = null;
-  state.catalog = savedCatalog;
   state.previewRes = ui.previewRes || spec.render?.long_side || 1024;
-  const frame = ui.zoom ? {zoom: ui.zoom, panX: ui.panX, panY: ui.panY} : null;
-  if (frame) Object.assign(state, frame);
-  setPendingFrame(frame);
+  restoreFrame(ui);
   $("preview-res").value = String(state.previewRes);
   $("export-res").value = String(ui.exportRes || 4096);
   $("export-bits").value = String(ui.exportBits || 8);
@@ -154,6 +158,7 @@ async function openFiles(files) {
     }
     if (suffix !== ".toporender") return await importImage(file, suffix);
     const project = await readProject(file);
+    if (project.vector_counts) project.spec.vector.counts = project.vector_counts;
     setScene(project.spec, {...project.ui, name: project.name});
     if (project.thumbnail) $("stage-img").src = "data:image/jpeg;base64," + hexToBase64(project.thumbnail);
     remember({...project, saved_at: project.saved_at || new Date().toISOString(),

@@ -110,7 +110,7 @@ class _StudioHandler(BaseHTTPRequestHandler):
             "/styles.css": ("styles.css", "text/css; charset=utf-8"),
             "/app.js": ("app.js", "text/javascript; charset=utf-8"),
         }
-        for module in ("state", "api", "viewport", "controls", "preview", "history", "projects", "settings", "scene", "compare", "map", "altitude", "vector-files"):
+        for module in ("state", "api", "viewport", "controls", "preview", "history", "projects", "settings", "scene", "compare", "map", "altitude", "vector-files", "layers"):
             static_map[f"/{module}.js"] = (f"{module}.js", "text/javascript; charset=utf-8")
         if path in static_map:
             fname, ctype = static_map[path]

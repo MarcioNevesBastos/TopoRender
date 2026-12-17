@@ -14,10 +14,10 @@ def render_spec(body):
 def vector_input(stream, filename, headers, listing):
     length = int(headers.get("Content-Length", "0"))
     if listing:
-        return {"layers": vectors.list_layers(stream, length)}
+        return vectors.list_layers(stream, length, describe=True)
     if filename.lower().endswith(".shp"):
         imported = vectors.import_parts(stream, length, headers.get("X-Shape-Parts", "{}"))
     else:
         imported = vectors.import_vector(stream, length, filename, headers.get("X-Vector-Layer"))
     return {"path": imported.path, "name": filename, "bytes": length,
-            "feature_count": imported.feature_count, "source_crs": imported.source_crs}
+            "counts": imported.counts, "feature_count": imported.feature_count, "source_crs": imported.source_crs}

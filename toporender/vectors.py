@@ -31,6 +31,7 @@ class VectorUpload:
     path: str
     feature_count: int
     source_crs: str
+    counts: dict
 
 
 def import_vector(stream, length: int, filename: str, layer=None) -> VectorUpload:
@@ -51,8 +52,8 @@ def _normalize(items, source):
     return _save([_validated_feature(item, source) for item in items], source)
 
 
-def list_layers(stream, length):
-    return vector_sources.list_layers(_read_payload(stream, length))
+def list_layers(stream, length, *, describe=False):
+    return vector_sources.list_layers(_read_payload(stream, length), describe=describe)
 
 
 def import_parts(stream, length, header):
@@ -71,7 +72,9 @@ def import_parts(stream, length, header):
 def _save(features, source):
     canonical = _canonical_geojson(_limit_features(features))
     path = _persist(canonical)
-    return VectorUpload(str(path), len(features), source.to_string())
+    points = sum(item["geometry"]["type"] in ("Point", "MultiPoint") for item in features)
+    counts = {"point": points, "polygon": len(features) - points}
+    return VectorUpload(str(path), len(features), source.to_string(), counts)
 
 
 def _read_payload(stream, length):
